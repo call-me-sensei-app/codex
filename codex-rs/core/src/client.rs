@@ -355,6 +355,7 @@ fn responses_request_properties_match(
         include: previous_include,
         service_tier: previous_service_tier,
         prompt_cache_key: previous_prompt_cache_key,
+        prompt_cache_retention: previous_prompt_cache_retention,
         text: previous_text,
         client_metadata: _,
         access_programs: _,
@@ -372,6 +373,7 @@ fn responses_request_properties_match(
         include: current_include,
         service_tier: current_service_tier,
         prompt_cache_key: current_prompt_cache_key,
+        prompt_cache_retention: current_prompt_cache_retention,
         text: current_text,
         client_metadata: _,
         access_programs: _,
@@ -389,6 +391,7 @@ fn responses_request_properties_match(
         && previous_include == current_include
         && previous_service_tier == current_service_tier
         && previous_prompt_cache_key == current_prompt_cache_key
+        && previous_prompt_cache_retention == current_prompt_cache_retention
         && previous_text == current_text
 }
 
@@ -1006,6 +1009,10 @@ impl ModelClient {
             include,
             service_tier,
             prompt_cache_key,
+            // Angelo retention probe: opt in with CODEX_PROMPT_CACHE_RETENTION (e.g. "24h").
+            prompt_cache_retention: std::env::var("CODEX_PROMPT_CACHE_RETENTION")
+                .ok()
+                .filter(|retention| !retention.is_empty()),
             text,
             client_metadata: Some(client_metadata),
             access_programs: None,
