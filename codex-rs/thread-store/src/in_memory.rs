@@ -611,6 +611,10 @@ impl InMemoryThreadStore {
             subagent_history_start_ordinal: params.subagent_history_start_ordinal,
             multi_agent_version: params.multi_agent_version,
             context_window: Some(SessionContextWindow::new(params.initial_window_id.clone())),
+            cache_affinity_key: params
+                .extra_config
+                .as_ref()
+                .and_then(|extra_config| extra_config.cache_affinity_key.clone()),
             ..SessionMeta::default()
         };
         state

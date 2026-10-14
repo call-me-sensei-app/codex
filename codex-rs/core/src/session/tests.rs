@@ -13530,3 +13530,105 @@ async fn rejected_mcp_refresh_then_corrected_user_config_blocks_ordinary_replace
         "rejection must not permit same-name ordinary-auth replacement in this session"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_affinity_key_routes_root_and_ephemeral_fork_requests() -> anyhow::Result<()> {
+    const KEY: &str = "angelo:startup-prefix";
+    let server = start_mock_server().await;
+    let mut mocks = Vec::new();
+    for index in 0..3 {
+        let response_id = format!("resp-{index}");
+        mocks.push(
+            mount_sse_once(
+                &server,
+                sse(vec![
+                    ev_response_created(&response_id),
+                    ev_completed(&response_id),
+                ]),
+            )
+            .await,
+        );
+    }
+    let hello = || {
+        ExternalTurnInputRequest::user_input(vec![UserInput::Text {
+            text: "hello".into(),
+            text_elements: Vec::new(),
+        }])
+    };
+
+    let mut builder = test_codex().with_config(|config| {
+        config.extra_config = Some(codex_thread_store::ExtraConfig {
+            cache_affinity_key: Some(KEY.to_string()),
+        });
+    });
+    let parent = builder.build(&server).await?;
+    parent.codex.start_or_steer_turn(hello()).await?;
+    wait_for_event(&parent.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
+    parent.codex.ensure_rollout_materialized().await;
+    parent
+        .codex
+        .flush_rollout()
+        .await
+        .expect("parent rollout should flush before fork");
+    let rollout_path = parent
+        .session_configured
+        .rollout_path
+        .clone()
+        .expect("rollout path");
+    // The durable parent records its key for resume.
+    let session_meta = codex_rollout::read_session_meta_line(&rollout_path).await?;
+    assert_eq!(session_meta.meta.cache_affinity_key.as_deref(), Some(KEY));
+
+    // Without a key of its own, an ephemeral fork routes by its parent's key and a durable
+    // fork by its own thread ID.
+    let mut forks = Vec::new();
+    for ephemeral in [true, false] {
+        let mut fork_config = parent.config.clone();
+        fork_config.ephemeral = ephemeral;
+        fork_config.extra_config = None;
+        let fork = parent
+            .thread_manager
+            .fork_legacy_thread(
+                usize::MAX,
+                core_test_support::test_codex::StartThreadOptions::new(fork_config),
+                rollout_path.clone(),
+            )
+            .await?;
+        fork.thread.start_or_steer_turn(hello()).await?;
+        wait_for_event(&fork.thread, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
+        forks.push(fork.session_configured.thread_id.to_string());
+    }
+
+    let routing = |request: &responses::ResponsesRequest| {
+        let body = request.body_json();
+        (
+            body["prompt_cache_key"].as_str().map(str::to_string),
+            request.header("session-id"),
+            request.header("thread-id"),
+            body["client_metadata"]["thread_id"]
+                .as_str()
+                .map(str::to_string),
+        )
+    };
+    let expected = |key: &str, thread_id: &str| {
+        (
+            Some(key.to_string()),
+            Some(key.to_string()),
+            Some(thread_id.to_string()),
+            Some(thread_id.to_string()),
+        )
+    };
+    let parent_id = parent.session_configured.thread_id.to_string();
+    assert_eq!(
+        mocks
+            .iter()
+            .map(|mock| routing(&mock.single_request()))
+            .collect::<Vec<_>>(),
+        vec![
+            expected(KEY, &parent_id),
+            expected(KEY, &forks[0]),
+            expected(&forks[1], &forks[1]),
+        ]
+    );
+    Ok(())
+}

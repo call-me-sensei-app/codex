@@ -2833,6 +2833,7 @@ mod tests {
                 subagent_history_start_ordinal: None,
                 multi_agent_version: None,
                 context_window: None,
+                cache_affinity_key: None,
             },
             git: None,
         })];
@@ -2907,6 +2908,7 @@ mod tests {
                 subagent_history_start_ordinal: None,
                 multi_agent_version: None,
                 context_window: None,
+                cache_affinity_key: None,
             },
             git: Some(GitInfo {
                 commit_hash: Some(codex_git_utils::GitSha::new("rollout-sha")),

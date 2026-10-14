@@ -280,6 +280,7 @@ fn create_fake_rollout_with_source_and_parent_thread_id(
         subagent_history_start_ordinal: None,
         multi_agent_version: None,
         context_window: None,
+        cache_affinity_key: None,
     };
     let payload = serde_json::to_value(SessionMetaLine {
         meta,
@@ -376,6 +377,7 @@ pub fn create_fake_rollout_with_text_elements(
         subagent_history_start_ordinal: None,
         multi_agent_version: None,
         context_window: None,
+        cache_affinity_key: None,
     };
     let payload = serde_json::to_value(SessionMetaLine {
         meta,

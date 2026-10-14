@@ -299,6 +299,35 @@ fn has_permission_override(
         })
 }
 
+/// Longest `cacheAffinityKey`; Codex's own derived cache keys stay within it.
+const CACHE_AFFINITY_KEY_MAX_LEN: usize = 64;
+
+/// A cache affinity key travels as `prompt_cache_key` and as the `session-id` header.
+fn validate_cache_affinity_key(key: Option<&str>) -> Result<(), JSONRPCErrorError> {
+    match key {
+        Some(key)
+            if key.is_empty()
+                || key.len() > CACHE_AFFINITY_KEY_MAX_LEN
+                || !key.bytes().all(|byte| byte.is_ascii_graphic()) =>
+        {
+            Err(invalid_request(format!(
+                "cacheAffinityKey must be 1-{CACHE_AFFINITY_KEY_MAX_LEN} visible ASCII characters"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Session startup reads an explicit key from the thread config's extra fields.
+fn apply_cache_affinity_key(config: &mut Config, key: Option<String>) {
+    if let Some(key) = key {
+        config
+            .extra_config
+            .get_or_insert_with(Default::default)
+            .cache_affinity_key = Some(key);
+    }
+}
+
 fn validate_dynamic_tools(tools: &[DynamicToolSpec]) -> Result<(), String> {
     const DYNAMIC_TOOL_NAME_MAX_LEN: usize = 128;
     const DYNAMIC_TOOL_NAMESPACE_MAX_LEN: usize = 64;
@@ -1164,6 +1193,7 @@ impl ThreadRequestProcessor {
             developer_instructions,
             dynamic_tools,
             selected_capability_roots,
+            cache_affinity_key,
             mock_experimental_field: _mock_experimental_field,
             experimental_raw_events,
             personality,
@@ -1176,6 +1206,7 @@ impl ThreadRequestProcessor {
             daybreak_enabled,
             environments,
         } = params;
+        validate_cache_affinity_key(cache_affinity_key.as_deref())?;
         if matches!(
             history_mode,
             Some(codex_app_server_protocol::ThreadHistoryMode::Paginated)
@@ -1256,6 +1287,7 @@ impl ThreadRequestProcessor {
                 typesafe_overrides,
                 dynamic_tools,
                 selected_capability_roots.unwrap_or_default(),
+                cache_affinity_key,
                 history_mode.map(Into::into),
                 session_start_source,
                 thread_source.map(Into::into),
@@ -1338,6 +1370,7 @@ impl ThreadRequestProcessor {
         typesafe_overrides: ConfigOverrides,
         dynamic_tools: Option<Vec<DynamicToolSpec>>,
         selected_capability_roots: Vec<SelectedCapabilityRoot>,
+        cache_affinity_key: Option<String>,
         history_mode: Option<ThreadHistoryMode>,
         session_start_source: Option<codex_app_server_protocol::ThreadStartSource>,
         thread_source: Option<codex_protocol::protocol::ThreadSource>,
@@ -1481,6 +1514,7 @@ impl ThreadRequestProcessor {
         if !selected_capability_roots.is_empty() {
             thread_extension_init.insert(selected_capability_roots);
         }
+        apply_cache_affinity_key(&mut config, cache_affinity_key);
         let mut start_options = StartThreadOptions::new(config);
         let reserved_thread_id = if start_options.config.ephemeral {
             None
@@ -3864,6 +3898,7 @@ impl ThreadRequestProcessor {
                 "`permissions` cannot be combined with `sandbox`",
             ));
         }
+        validate_cache_affinity_key(params.cache_affinity_key.as_deref())?;
         let redact_resume_payloads =
             should_redact_thread_resume_payloads(app_server_client_name.as_deref());
 
@@ -3921,6 +3956,7 @@ impl ThreadRequestProcessor {
             personality,
             exclude_turns,
             initial_turns_page,
+            cache_affinity_key,
         } = params.clone();
         let include_turns = !exclude_turns;
 
@@ -4196,6 +4232,7 @@ impl ThreadRequestProcessor {
         if clear_reasoning_effort {
             config.model_reasoning_effort = None;
         }
+        apply_cache_affinity_key(&mut config, cache_affinity_key);
 
         let response_history = thread_history.clone();
 
@@ -5138,7 +5175,9 @@ impl ThreadRequestProcessor {
             thread_source,
             exclude_turns,
             defer_goal_continuation,
+            cache_affinity_key,
         } = params;
+        validate_cache_affinity_key(cache_affinity_key.as_deref())?;
         let include_turns = !exclude_turns;
         if sandbox.is_some() && permissions.is_some() {
             return Err(invalid_request(
@@ -5385,7 +5424,7 @@ impl ThreadRequestProcessor {
             }
         }
         let (inherited_options, inherited_settings) = inherited_fork.unzip();
-        let options = if let Some(options) = inherited_options {
+        let mut options = if let Some(options) = inherited_options {
             *options
         } else {
             // Derive a Config using the same logic as new conversation, honoring overrides if provided.
@@ -5399,6 +5438,7 @@ impl ThreadRequestProcessor {
                 ..StartThreadOptions::new(config)
             }
         };
+        apply_cache_affinity_key(&mut options.config, cache_affinity_key);
         let goals_enabled = options.config.features.enabled(Feature::Goals);
 
         let fallback_model_provider = options.config.model_provider_id.clone();
