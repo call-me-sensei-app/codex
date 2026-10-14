@@ -905,7 +905,13 @@ impl Session {
                     && !session_configuration.session_source.is_non_root_agent() =>
             {
                 items.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta) => Some(meta.meta.session_id.to_string()),
+                    // A parent created with a cache affinity key routes by that key.
+                    RolloutItem::SessionMeta(meta) => Some(
+                        meta.meta
+                            .cache_affinity_key
+                            .clone()
+                            .unwrap_or_else(|| meta.meta.session_id.to_string()),
+                    ),
                     _ => None,
                 })
             }
@@ -913,6 +919,32 @@ impl Session {
             | InitialHistory::Cleared
             | InitialHistory::Resumed(_)
             | InitialHistory::Forked(_) => None,
+        };
+        // A client-supplied cache affinity key replaces a root thread's own ID as its
+        // prompt-cache routing key. An explicit key wins; a resumed thread otherwise keeps
+        // the key recorded in its own canonical SessionMeta, which stores place first.
+        let cache_affinity_key = if session_configuration.session_source.is_non_root_agent() {
+            None
+        } else {
+            config
+                .extra_config
+                .as_ref()
+                .and_then(|extra_config| extra_config.cache_affinity_key.clone())
+                .or_else(|| match &initial_history {
+                    InitialHistory::Resumed(resumed) => {
+                        resumed.history.first().and_then(|item| match item {
+                            RolloutItem::SessionMeta(meta)
+                                if meta.meta.id == resumed.conversation_id =>
+                            {
+                                meta.meta.cache_affinity_key.clone()
+                            }
+                            _ => None,
+                        })
+                    }
+                    InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => {
+                        None
+                    }
+                })
         };
         let resumed_session_id = match &initial_history {
             InitialHistory::Resumed(resumed) => {
@@ -1045,7 +1077,11 @@ impl Session {
                             creator_account_id: auth.as_ref().and_then(CodexAuth::get_account_id),
                             session_id,
                             thread_id,
-                            extra_config: config.extra_config.clone(),
+                            extra_config: config.extra_config.clone().map(|mut extra_config| {
+                                // Subagents inherit their parent's config, not its cache routing.
+                                extra_config.cache_affinity_key.clone_from(&cache_affinity_key);
+                                extra_config
+                            }),
                             forked_from_id,
                             parent_thread_id,
                             source: session_source,
@@ -1806,6 +1842,7 @@ impl Session {
                         &session_configuration.session_source,
                         session_configuration.parent_thread_id,
                     )
+                    .or(cache_affinity_key)
                     .or(fork_cache_key),
                     tx_event.clone(),
                     codex_responses_headers,

@@ -58,7 +58,12 @@ pub(super) async fn create_thread(
                 .map(|base| base.end_ordinal_exclusive),
         )
         .with_subagent_history_start_ordinal(params.subagent_history_start_ordinal)
-        .with_initial_window_id(params.initial_window_id),
+        .with_initial_window_id(params.initial_window_id)
+        .with_cache_affinity_key(
+            params
+                .extra_config
+                .and_then(|extra_config| extra_config.cache_affinity_key),
+        ),
         writer_lock,
     )
     .await
