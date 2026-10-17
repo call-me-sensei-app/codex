@@ -882,3 +882,80 @@ model_catalog_url = "https://gateway.example/codex/catalog?token=catalog-secret"
         "https://gateway.example/v1"
     );
 }
+
+#[test]
+fn test_deserialize_request_compression_capability() {
+    let provider_toml = r#"
+name = "Gateway"
+base_url = "https://gateway.example.com/v1/openai/v1"
+env_key = "GATEWAY_KEY"
+capabilities = { request_compression = "zstd" }
+        "#;
+
+    let provider: ModelProviderInfo = toml::from_str(provider_toml).unwrap();
+    assert_eq!(
+        provider.capabilities,
+        Some(ModelProviderCapabilities {
+            request_compression: Some(RequestCompressionSupport::Zstd),
+            ..Default::default()
+        })
+    );
+
+    let err = toml::from_str::<ModelProviderInfo>(
+        r#"
+name = "Gateway"
+capabilities = { request_compression = "gzip" }
+        "#,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("unknown variant `gzip`"), "{err}");
+}
+
+#[test]
+fn responses_request_compression_follows_declared_capability() {
+    let with_compression = |request_compression| ModelProviderInfo {
+        capabilities: Some(ModelProviderCapabilities {
+            request_compression,
+            ..Default::default()
+        }),
+        ..ModelProviderInfo::default()
+    };
+    let custom = ModelProviderInfo {
+        name: "Gateway".into(),
+        ..ModelProviderInfo::default()
+    };
+    let openai = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+
+    // Upstream defaults: only the OpenAI provider with Codex-backend auth compresses.
+    assert!(openai.compresses_responses_requests(/*uses_codex_backend_auth*/ true));
+    assert!(!openai.compresses_responses_requests(/*uses_codex_backend_auth*/ false));
+    assert!(!custom.compresses_responses_requests(/*uses_codex_backend_auth*/ true));
+    assert!(!custom.compresses_responses_requests(/*uses_codex_backend_auth*/ false));
+
+    // A declared capability decides, whatever the auth.
+    for uses_codex_backend_auth in [false, true] {
+        assert!(
+            with_compression(Some(RequestCompressionSupport::Zstd))
+                .compresses_responses_requests(uses_codex_backend_auth)
+        );
+        assert!(
+            !with_compression(Some(RequestCompressionSupport::Unsupported))
+                .compresses_responses_requests(uses_codex_backend_auth)
+        );
+        assert!(
+            !ModelProviderInfo {
+                capabilities: Some(ModelProviderCapabilities {
+                    request_compression: Some(RequestCompressionSupport::Unsupported),
+                    ..Default::default()
+                }),
+                ..openai.clone()
+            }
+            .compresses_responses_requests(uses_codex_backend_auth)
+        );
+    }
+    // Other capability overrides leave the default alone.
+    assert!(
+        !with_compression(None)
+            .compresses_responses_requests(/*uses_codex_backend_auth*/ true)
+    );
+}
