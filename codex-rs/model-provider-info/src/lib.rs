@@ -35,6 +35,7 @@ mod capabilities;
 mod gateway_oauth;
 pub use capabilities::ModelProviderCapabilities;
 pub use capabilities::RemoteCompactionSupport;
+pub use capabilities::RequestCompressionSupport;
 pub use gateway_oauth::GatewayOAuthConfig;
 pub use gateway_oauth::GatewayOAuthDelivery;
 
@@ -615,6 +616,21 @@ other non-default provider fields are not supported"
 
     pub fn is_openai(&self) -> bool {
         self.name == OPENAI_PROVIDER_NAME
+    }
+
+    /// Whether Responses request bodies sent to this provider are zstd-compressed when
+    /// request compression is enabled. A declared `capabilities.request_compression` wins, so
+    /// a custom provider compresses only when its configuration says the endpoint decodes it;
+    /// otherwise only the OpenAI provider with Codex-backend (ChatGPT) auth compresses.
+    pub fn compresses_responses_requests(&self, uses_codex_backend_auth: bool) -> bool {
+        match self
+            .capabilities
+            .and_then(|capabilities| capabilities.request_compression)
+        {
+            Some(RequestCompressionSupport::Zstd) => true,
+            Some(RequestCompressionSupport::Unsupported) => false,
+            None => uses_codex_backend_auth && self.is_openai(),
+        }
     }
 
     pub fn supports_codex_backend_routes(&self) -> bool {

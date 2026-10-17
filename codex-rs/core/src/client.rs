@@ -1727,8 +1727,12 @@ impl ModelClientSession {
 impl ResponsesHttpExecutor<'_> {
     fn responses_request_compression(&self, auth: Option<&CodexAuth>) -> Compression {
         if self.client.state.enable_request_compression
-            && auth.is_some_and(CodexAuth::uses_codex_backend)
-            && self.client.state.provider.info().is_openai()
+            && self
+                .client
+                .state
+                .provider
+                .info()
+                .compresses_responses_requests(auth.is_some_and(CodexAuth::uses_codex_backend))
         {
             Compression::Zstd
         } else {

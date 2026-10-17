@@ -1,12 +1,15 @@
 # Angelo's Codex fork
 
-This branch (`angelo/cache-affinity-key`) is a minimal fork of
-[openai/codex](https://github.com/openai/codex) at tag `rust-v0.162.0-alpha.17.2`,
-the Codex CLI release Angelo's release gates verified. Angelo, a Blender-based
-3D app, bundles a build of it and drives `codex app-server` over stdio.
+This branch (`angelo/rust-v0.163.0`) is a minimal fork of
+[openai/codex](https://github.com/openai/codex) at tag `rust-v0.163.0`, the
+latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
+build of it and drives `codex app-server` over stdio. Angelo ships on the
+latest stable release: each new one gets a branch `angelo/<tag>` with these
+patches carried over. The previous base, `rust-v0.162.0-alpha.17.2`, is on
+`angelo/cache-affinity-key`.
 
-The fork exists for one feature and will be retired as soon as upstream Codex
-ships an equivalent. Everything else is upstream code, unchanged. The upstream
+The fork carries two patches and will be retired as soon as upstream Codex
+ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
 ## The patch: `cacheAffinityKey`
@@ -46,6 +49,34 @@ Upstream request: [openai/codex#21796](https://github.com/openai/codex/issues/21
 Upstream does not accept external pull requests (`docs/contributing.md`), so
 this fork contributes through that issue.
 
+## The patch: provider request compression
+
+Codex zstd-compresses its Responses request bodies (level 3, every request, no
+size threshold) only for the built-in OpenAI provider with ChatGPT auth
+(`enable_request_compression`, on by default). A custom provider always sends
+plain JSON, even when its endpoint could decode it. Angelo's team route is such
+a provider: Codex talks to Angelo's own gateway, which decompresses before
+forwarding to OpenAI. Its opening request is about 105 KB of JSON and 28 KB
+compressed.
+
+The patch adds an optional provider capability:
+
+```toml
+[model_providers.angelo_gateway.capabilities]
+request_compression = "zstd"   # or "unsupported"
+```
+
+* `"zstd"`: Responses request bodies to this provider are compressed exactly as
+  upstream compresses them for its own backend (same encoder, level and
+  `Content-Encoding: zstd`), whatever the auth. Set it only for an endpoint
+  known to decode zstd.
+* `"unsupported"`: never compress, even where upstream would.
+* Unset: upstream behaviour, unchanged.
+
+The `enable_request_compression` feature still switches compression off for
+every provider. WebSocket transport is unaffected.
+
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -55,6 +86,15 @@ this fork contributes through that issue.
   (`cache_affinity_key_routes_root_and_ephemeral_fork_requests`): request body
   and headers of a keyed root thread, the persisted session metadata, and the
   routing of ephemeral and durable forks made without a key.
+
+* `codex-rs/model-provider-info/src/model_provider_info_tests.rs`
+  (`test_deserialize_request_compression_capability`,
+  `responses_request_compression_follows_declared_capability`): the setting and
+  the decision for every provider, auth and override.
+* `codex-rs/core/tests/suite/request_compression.rs`
+  (`request_body_is_zstd_compressed_for_custom_provider_that_declares_it`,
+  `request_body_is_not_compressed_for_custom_provider_without_declaration`): the
+  bytes a custom provider receives.
 
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
 
@@ -73,11 +113,13 @@ strip -S -x target/aarch64-apple-darwin/release/codex
 ```
 
 Code mode runs in a separate `codex-code-mode-host` executable, found next to
-`codex`. The patch does not touch it, so the upstream build of the same release
+`codex`. The patches do not touch it, so the upstream build of the same release
 works unchanged; building it here also needs the prebuilt V8 archive that the
 `v8` crate downloads.
 
 ## Retiring the fork
 
-When upstream ships an equivalent, Angelo switches back to the upstream Codex
-CLI and this branch is no longer maintained.
+When upstream ships equivalents, Angelo switches back to the upstream Codex
+CLI and this branch is no longer maintained. Until then, check each new
+release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`
+and the `responses_request_compression` function in `codex-rs/core/src/client.rs`.
