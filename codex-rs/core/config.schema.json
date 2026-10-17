@@ -3038,6 +3038,14 @@
             }
           ],
           "description": "Remote context-compaction protocol; omission preserves provider defaults."
+        },
+        "request_compression": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RequestCompressionSupport"
+            }
+          ],
+          "description": "Request-body compression the provider's endpoint decodes; omission preserves provider defaults."
         }
       },
       "type": "object"
@@ -4484,6 +4492,25 @@
         "url"
       ],
       "type": "object"
+    },
+    "RequestCompressionSupport": {
+      "description": "Request-body encodings a model provider's endpoint decodes.",
+      "oneOf": [
+        {
+          "description": "Send request bodies uncompressed.",
+          "enum": [
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Send Responses request bodies zstd-compressed (`Content-Encoding: zstd`).",
+          "enum": [
+            "zstd"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "ResumeCwdMode": {
       "description": "Working directory to use when resuming or forking a session.",
