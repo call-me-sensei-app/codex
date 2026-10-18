@@ -1,3 +1,4 @@
+mod cell_sources;
 mod delegate;
 mod execute_handler;
 pub(crate) mod execute_spec;
@@ -50,6 +51,8 @@ use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::formatted_truncate_function_output_items_with_policy;
 
+pub(crate) use cell_sources::CellSource;
+use cell_sources::CellSources;
 use delegate::CodeModeCellDelegate;
 use delegate::CodeModeDispatchBroker;
 use delegate::CodeModeDispatchWorker;
@@ -83,6 +86,7 @@ pub(crate) struct CodeModeService {
     heartbeat_interval_s: u32,
     shutdown_token: CancellationToken,
     unavailable_warning_emitted: AtomicBool,
+    cell_sources: CellSources,
 }
 
 impl CodeModeService {
@@ -103,6 +107,7 @@ impl CodeModeService {
             heartbeat_interval_s: config.heartbeat_interval_s,
             shutdown_token: CancellationToken::new(),
             unavailable_warning_emitted: AtomicBool::new(false),
+            cell_sources: CellSources::default(),
         }
     }
 
@@ -223,6 +228,17 @@ impl CodeModeService {
 
     pub(crate) fn finish_cell_dispatch(&self, cell_id: &CellId) {
         self.dispatch_broker.close_cell(cell_id);
+        self.cell_sources.forget(cell_id);
+    }
+
+    /// Keeps a running cell's source so an error reported later through `wait` can show where
+    /// the cell failed.
+    pub(crate) fn remember_cell_source(&self, cell_id: &CellId, source: Arc<CellSource>) {
+        self.cell_sources.remember(cell_id, source);
+    }
+
+    pub(crate) fn cell_source(&self, cell_id: &CellId) -> Option<Arc<CellSource>> {
+        self.cell_sources.get(cell_id)
     }
 
     pub(crate) fn start_turn_worker(
@@ -280,6 +296,7 @@ impl CodeModeService {
 fn handle_runtime_response(
     model_info: &codex_protocol::openai_models::ModelInfo,
     response: RuntimeResponse,
+    cell_source: Option<&CellSource>,
     max_output_tokens: Option<usize>,
     output_truncation: CodeModeOutputTruncation,
     wall_time: Duration,
@@ -305,11 +322,24 @@ fn handle_runtime_response(
     let success = error_text.is_none();
     if output_truncation == CodeModeOutputTruncation::Client {
         if let Some(error_text) = error_text {
+            // Only a failed cell's error changes: it gains the failing line, column and source excerpt.
+            let error_text = match cell_source {
+                Some(source) => source.annotate_error(error_text),
+                None => error_text,
+            };
             content_items.push(FunctionCallOutputContentItem::InputText {
                 text: format!("Script error:\n{error_text}"),
             });
         }
         content_items = truncate_code_mode_result(content_items, max_output_tokens);
+    } else if let (Some(error_text), Some(source)) = (error_text.as_deref(), cell_source) {
+        // The host already wrote and bounded the error (server-side truncation): the location
+        // follows it as one short item of its own, and the host's output is left as it is.
+        if let Some(location) = source.error_location(error_text) {
+            content_items.push(FunctionCallOutputContentItem::InputText {
+                text: location.trim_start_matches('\n').to_string(),
+            });
+        }
     }
     CodeModeToolOutput::new(
         FunctionToolOutput::from_content(content_items, Some(success)),
