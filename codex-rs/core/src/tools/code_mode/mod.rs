@@ -1,3 +1,4 @@
+mod cell_sources;
 mod delegate;
 mod execute_handler;
 pub(crate) mod execute_spec;
@@ -49,6 +50,8 @@ use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::formatted_truncate_text_content_items_with_policy;
 use codex_utils_output_truncation::truncate_function_output_items_with_policy;
 
+pub(crate) use cell_sources::CellSource;
+use cell_sources::CellSources;
 use delegate::CodeModeCellDelegate;
 use delegate::CodeModeDispatchBroker;
 use delegate::CodeModeDispatchWorker;
@@ -81,6 +84,7 @@ pub(crate) struct CodeModeService {
     default_exec_yield_time_ms: u64,
     shutdown_token: CancellationToken,
     unavailable_warning_emitted: AtomicBool,
+    cell_sources: CellSources,
 }
 
 impl CodeModeService {
@@ -100,6 +104,7 @@ impl CodeModeService {
             default_exec_yield_time_ms: config.default_exec_yield_time_ms,
             shutdown_token: CancellationToken::new(),
             unavailable_warning_emitted: AtomicBool::new(false),
+            cell_sources: CellSources::default(),
         }
     }
 
@@ -213,6 +218,17 @@ impl CodeModeService {
 
     pub(crate) fn finish_cell_dispatch(&self, cell_id: &CellId) {
         self.dispatch_broker.close_cell(cell_id);
+        self.cell_sources.forget(cell_id);
+    }
+
+    /// Keeps a running cell's source so an error reported later through `wait` can show where
+    /// the cell failed.
+    pub(crate) fn remember_cell_source(&self, cell_id: &CellId, source: Arc<CellSource>) {
+        self.cell_sources.remember(cell_id, source);
+    }
+
+    pub(crate) fn cell_source(&self, cell_id: &CellId) -> Option<Arc<CellSource>> {
+        self.cell_sources.get(cell_id)
     }
 
     pub(crate) fn start_turn_worker(
@@ -263,6 +279,7 @@ impl CodeModeService {
 fn handle_runtime_response(
     model_info: &codex_protocol::openai_models::ModelInfo,
     response: RuntimeResponse,
+    cell_source: Option<&CellSource>,
     max_output_tokens: Option<usize>,
     wall_time: Duration,
     experimental_show_cell_overhead: bool,
@@ -286,6 +303,11 @@ fn handle_runtime_response(
     sanitize_image_detail_items(supports_original, &mut content_items);
     let success = error_text.is_none();
     if let Some(error_text) = error_text {
+        // Only a failed cell's error changes: it gains the failing line, column and source excerpt.
+        let error_text = match cell_source {
+            Some(source) => source.annotate_error(error_text),
+            None => error_text,
+        };
         content_items.push(FunctionCallOutputContentItem::InputText {
             text: format!("Script error:\n{error_text}"),
         });

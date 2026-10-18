@@ -101,6 +101,11 @@ impl CodeModeExecuteHandler {
             .await
             .map_err(FunctionCallError::RespondToModel)?;
         let cell_id = started_cell.cell_id.clone();
+        let cell_source = Arc::new(super::CellSource::new(&code, &args.code));
+        exec.session
+            .services
+            .code_mode_service
+            .remember_cell_source(&cell_id, Arc::clone(&cell_source));
         tracing::Span::current().record("cell.id", trace_id(cell_id.as_str()));
         telemetry.cell_id = Some(cell_id.to_string());
         exec.session
@@ -166,6 +171,7 @@ impl CodeModeExecuteHandler {
         Ok(handle_runtime_response(
             &step_context.settings.model_info,
             response,
+            Some(&cell_source),
             args.max_output_tokens,
             wall_time,
             exec.turn.config.code_mode.experimental_show_cell_overhead,

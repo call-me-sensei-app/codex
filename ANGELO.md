@@ -8,7 +8,7 @@ latest stable release: each new one gets a branch `angelo/<tag>` with these
 patches carried over. The previous base, `rust-v0.162.0-alpha.17.2`, is on
 `angelo/cache-affinity-key`.
 
-The fork carries two patches and will be retired as soon as upstream Codex
+The fork carries three patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -76,6 +76,33 @@ request_compression = "zstd"   # or "unsupported"
 The `enable_request_compression` feature still switches compression off for
 every provider. WebSocket transport is unaffected.
 
+## The patch: where an exec cell failed
+
+In code mode the model's JavaScript runs in the separate `codex-code-mode-host`,
+which reports a failed cell as the error's `stack` text. A runtime error's stack
+names the position (`at exec_main.mjs:3:12`), but a syntax error's is only the
+message (`SyntaxError: missing ) after argument list`), so the model has to guess
+where its typo is; models were seen re-sending the same typo. Angelo ships
+OpenAI's signed host unchanged, so the position is found on this side:
+
+* `codex-code-mode-diagnostics` (new crate) takes the host's error text and the
+  cell's source. A runtime error uses its first `exec_main.mjs` frame. A syntax
+  error without one is located by parsing the cell with tree-sitter's JavaScript
+  grammar (`tree-sitter-javascript` 0.25.0, MIT; the only new crate; codex
+  already links tree-sitter for bash and PowerShell): the first ERROR or MISSING
+  node, with an unclosed `(`, `[` or `{` named when the parser found one.
+* The model then sees, after the host's unchanged text, the line and column, the
+  source line (cut around the column when long) and a caret under the column,
+  like `node --check`. Line numbers are those of the cell as written (the
+  `// @exec:` pragma line counts). An error with no position (a thrown string,
+  an early error such as a redeclared binding, which the grammar accepts) is left
+  as it was, and a successful cell's output never changes.
+* The cell's source is kept per live cell (bounded to 32 cells), so a runtime
+  error that arrives through `wait` is located too.
+
+Upstream has no equivalent; the position could come from the host itself once
+it reports V8's message location.
+
 
 ## Tests
 
@@ -95,6 +122,14 @@ every provider. WebSocket transport is unaffected.
   (`request_body_is_zstd_compressed_for_custom_provider_that_declares_it`,
   `request_body_is_not_compressed_for_custom_provider_without_declaration`): the
   bytes a custom provider receives.
+
+* `codex-rs/code-mode-diagnostics/src/tests.rs`: unclosed parens, brackets and
+  blocks, a missing comma, a bad arrow function, unterminated strings and
+  templates, a template substitution, multi-line cells, runtime errors from the
+  stack (TypeError, JSON.parse, a frame inside a function, after the pragma),
+  UTF-16 columns, long lines, tabs, CRLF, and errors left alone.
+* `codex-rs/core/src/tools/code_mode/cell_sources_tests.rs`: the annotated error
+  text, the pragma offset and the bounded per-cell store.
 
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
 
