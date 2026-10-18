@@ -2435,6 +2435,41 @@ async fn image_helpers_reject_invalid_image_outputs() {
 }
 
 #[tokio::test]
+async fn image_helper_ignores_a_second_argument_that_is_not_a_string() {
+    let service = InProcessCodeModeSession::new();
+
+    let response = execute(
+        &service,
+        ExecuteRequest {
+            source: r#"
+["data:image/png;base64,AAA", "data:image/png;base64,BBB"].forEach(image);
+image("data:image/png;base64,CCC", { detail: "low" });
+"#
+            .to_string(),
+            yield_time_ms: None,
+            ..execute_request("")
+        },
+    )
+    .await;
+
+    assert_eq!(
+        response,
+        RuntimeResponse::Result {
+            code_mode_host_duration: None,
+            cell_id: cell_id("1"),
+            content_items: ["AAA", "BBB", "CCC"]
+                .into_iter()
+                .map(|data| FunctionCallOutputContentItem::InputImage {
+                    image_url: format!("data:image/png;base64,{data}"),
+                    detail: Some(crate::DEFAULT_IMAGE_DETAIL),
+                })
+                .collect(),
+            error_text: None,
+        }
+    );
+}
+
+#[tokio::test]
 async fn image_helper_rejects_unsupported_detail() {
     let service = InProcessCodeModeSession::new();
 

@@ -137,7 +137,12 @@ pub(super) fn image_callback(
     } else {
         args.get(0)
     };
-    let detail_override = (args.length() > 1).then(|| args.get(1));
+    // Angelo: a second argument that is not a string is not a detail. `views.forEach(image)` passes
+    // each array index there; throwing failed the whole cell after its tool calls had already run and
+    // dropped the pictures (8 of 16 GPT-6.1 Sol one-shot trials, 2026-10-18). A string is still checked.
+    let detail_override = (args.length() > 1)
+        .then(|| args.get(1))
+        .filter(|detail| detail.is_string());
     let image_item = match normalize_output_image(scope, value, detail_override) {
         Ok(image_item) => image_item,
         Err(()) => return,
