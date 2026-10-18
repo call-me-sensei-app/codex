@@ -1,0 +1,20 @@
+[package]
+name = "codex-code-mode-diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+name = "codex_code_mode_diagnostics"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+tree-sitter = { workspace = true }
+tree-sitter-javascript = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
