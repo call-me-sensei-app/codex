@@ -111,6 +111,10 @@ pub(crate) struct ThreadState {
     shutdown_drain_waiter: Option<oneshot::Sender<()>>,
     pub(crate) cancel_tx: Option<oneshot::Sender<()>>,
     pub(crate) experimental_raw_events: bool,
+    /// The last completed response's `prompt_cache_diagnostics`, attached to the next
+    /// `thread/tokenUsage/updated` (Core reports each response before its token count), so a
+    /// client gets them without opting into raw events.
+    pub(crate) pending_prompt_cache_diagnostics: Option<serde_json::Value>,
     pub(crate) listener_generation: u64,
     last_thread_settings: Option<ThreadSettings>,
     listener_command_tx: Option<mpsc::UnboundedSender<ThreadListenerCommand>>,

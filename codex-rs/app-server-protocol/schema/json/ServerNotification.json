@@ -6344,6 +6344,9 @@
     },
     "ThreadTokenUsageUpdatedNotification": {
       "properties": {
+        "promptCacheDiagnostics": {
+          "description": "The `prompt_cache_diagnostics` of the response this update follows, when the request asked for them: best effort, as the upstream service reported them."
+        },
         "threadId": {
           "type": "string"
         },

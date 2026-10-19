@@ -1958,6 +1958,11 @@ pub struct ThreadTokenUsageUpdatedNotification {
     pub thread_id: String,
     pub turn_id: String,
     pub token_usage: ThreadTokenUsage,
+    /// The `prompt_cache_diagnostics` of the response this update follows, when the request
+    /// asked for them: best effort, as the upstream service reported them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub prompt_cache_diagnostics: Option<JsonValue>,
 }
 
 /// Internal-only notification containing the exact usage from one upstream

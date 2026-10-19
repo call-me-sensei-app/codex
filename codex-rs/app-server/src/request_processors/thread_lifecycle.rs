@@ -344,6 +344,12 @@ pub(super) async fn ensure_listener_task_running(
                     let (raw_events_enabled, terminal_summary) = {
                         let mut thread_state = thread_state.lock().await;
                         thread_state.track_current_turn_event(&event.id, &event.msg);
+                        if let EventMsg::RawResponseCompleted(completed) = &event.msg {
+                            thread_state.pending_prompt_cache_diagnostics = completed
+                                .usage_metadata
+                                .as_ref()
+                                .and_then(|metadata| metadata.prompt_cache_diagnostics.clone());
+                        }
                         let terminal = matches!(event.msg, EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_))
                             .then(|| thread_state.turn_summary.clone());
                         (thread_state.experimental_raw_events, terminal)

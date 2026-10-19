@@ -10527,6 +10527,13 @@ class ThreadTokenUsageUpdatedNotification(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    prompt_cache_diagnostics: Annotated[
+        Any | None,
+        Field(
+            alias="promptCacheDiagnostics",
+            description="The `prompt_cache_diagnostics` of the response this update follows, when the request asked for them: best effort, as the upstream service reported them.",
+        ),
+    ] = None
     thread_id: Annotated[str, Field(alias="threadId")]
     token_usage: Annotated[ThreadTokenUsage, Field(alias="tokenUsage")]
     turn_id: Annotated[str, Field(alias="turnId")]

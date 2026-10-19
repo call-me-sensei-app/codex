@@ -515,6 +515,7 @@ pub(super) fn handle_token_count(chat: &mut ChatWidget, info: Option<TokenUsageI
                             last: token_usage_breakdown(info.last_token_usage),
                             model_context_window: info.model_context_window,
                         },
+                        prompt_cache_diagnostics: None,
                     },
                 ),
                 /*replay_kind*/ None,

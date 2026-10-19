@@ -134,7 +134,11 @@ The patch:
   WebSocket reuse property, so incremental requests are unaffected;
 * copies a completed response's `prompt_cache_diagnostics` object, as received,
   into its `ResponseUsageMetadata`, so it reaches `rawResponse/completed`
-  (`usageMetadata.promptCacheDiagnostics`) and the rollout's raw event.
+  (`usageMetadata.promptCacheDiagnostics`, raw-event clients only) and, for every
+  client, the `thread/tokenUsage/updated` that follows that response
+  (`promptCacheDiagnostics`): the app-server keeps the last response's object and
+  attaches it to the next token-usage update, so no client needs raw events;
+* never asks on a WebSocket warm-up (`generate: false`).
 
 Without the capability and on the ChatGPT backend, requests are byte-identical
 to upstream.

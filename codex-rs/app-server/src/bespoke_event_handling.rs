@@ -1028,8 +1028,19 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .await;
         }
         EventMsg::TokenCount(token_count_event) => {
-            handle_token_count_event(conversation_id, event_turn_id, token_count_event, &outgoing)
-                .await;
+            let prompt_cache_diagnostics = thread_state
+                .lock()
+                .await
+                .pending_prompt_cache_diagnostics
+                .take();
+            handle_token_count_event(
+                conversation_id,
+                event_turn_id,
+                token_count_event,
+                prompt_cache_diagnostics,
+                &outgoing,
+            )
+            .await;
         }
         EventMsg::Error(ev) => {
             thread_watch_manager
@@ -1588,6 +1599,7 @@ async fn handle_token_count_event(
     conversation_id: ThreadId,
     turn_id: String,
     token_count_event: TokenCountEvent,
+    prompt_cache_diagnostics: Option<serde_json::Value>,
     outgoing: &ThreadScopedOutgoingMessageSender,
 ) {
     let TokenCountEvent { info, rate_limits } = token_count_event;
@@ -1596,6 +1608,7 @@ async fn handle_token_count_event(
             thread_id: conversation_id.to_string(),
             turn_id,
             token_usage,
+            prompt_cache_diagnostics,
         };
         outgoing
             .send_server_notification(ServerNotification::ThreadTokenUsageUpdated(notification))
@@ -3723,6 +3736,7 @@ mod tests {
                 info: Some(info),
                 rate_limits: Some(rate_limits),
             },
+            Some(serde_json::json!({"type": "cache_miss", "reason": "input_changed"})),
             &outgoing,
         )
         .await;
@@ -3737,6 +3751,10 @@ mod tests {
                 assert_eq!(usage.total.cached_input_tokens, 25);
                 assert_eq!(usage.last.output_tokens, 7);
                 assert_eq!(usage.model_context_window, Some(4096));
+                assert_eq!(
+                    payload.prompt_cache_diagnostics,
+                    Some(serde_json::json!({"type": "cache_miss", "reason": "input_changed"}))
+                );
             }
             other => bail!("unexpected notification: {other:?}"),
         }
@@ -3776,6 +3794,7 @@ mod tests {
                 info: None,
                 rate_limits: None,
             },
+            /*prompt_cache_diagnostics*/ None,
             &outgoing,
         )
         .await;

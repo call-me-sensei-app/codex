@@ -7432,6 +7432,7 @@ fn token_usage_notification(
             },
             model_context_window,
         },
+        prompt_cache_diagnostics: None,
     })
 }
 
