@@ -361,6 +361,7 @@ async fn responses_client_stream_request_preserves_item_ids() -> Result<()> {
         text: None,
         client_metadata: None,
         access_programs: None,
+        prompt_cache_options: None,
     };
     let expected = serde_json::to_value(&request)?;
 
@@ -417,6 +418,7 @@ async fn responses_client_stream_request_sends_routing_fields_ahead_of_large_inp
         text: None,
         client_metadata: None,
         access_programs: None,
+        prompt_cache_options: None,
     };
     let expected = serde_json::to_value(&request)?;
 
@@ -507,6 +509,7 @@ async fn streaming_client_retries_on_transport_error() -> Result<()> {
         text: None,
         client_metadata: None,
         access_programs: None,
+        prompt_cache_options: None,
     };
     let client = ResponsesClient::new(transport.clone(), provider, Arc::new(NoAuth));
 
@@ -629,6 +632,7 @@ async fn azure_store_sends_ids_and_headers() -> Result<()> {
         text: None,
         client_metadata: None,
         access_programs: None,
+        prompt_cache_options: None,
     };
 
     let mut extra_headers = HeaderMap::new();

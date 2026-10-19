@@ -11,4 +11,8 @@ use ts_rs::TS;
 pub struct ResponseUsageMetadata {
     pub amount: Option<String>,
     pub metadata: Option<Value>,
+    /// The response's top-level `prompt_cache_diagnostics`, when the request asked for them
+    /// (`prompt_cache_options`): best effort, reported by the upstream service as received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_diagnostics: Option<Value>,
 }

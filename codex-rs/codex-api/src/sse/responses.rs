@@ -455,10 +455,19 @@ pub fn process_responses_event(
                     .get("usage")
                     .filter(|usage| !usage.is_null())
                     .cloned();
+                let prompt_cache_diagnostics = resp_val
+                    .get("prompt_cache_diagnostics")
+                    .filter(|diagnostics| diagnostics.is_object())
+                    .cloned();
                 match serde_json::from_value::<ResponseCompleted>(resp_val) {
                     Ok(mut resp) => {
                         if let Some(metadata) = metadata {
                             resp.usage_metadata.get_or_insert_default().metadata = Some(metadata);
+                        }
+                        if let Some(diagnostics) = prompt_cache_diagnostics {
+                            resp.usage_metadata
+                                .get_or_insert_default()
+                                .prompt_cache_diagnostics = Some(diagnostics);
                         }
                         return Ok(Some(ResponseEvent::Completed {
                             response_id: resp.id,
@@ -1057,6 +1066,46 @@ mod tests {
                 assert!(token_usage.is_none());
                 assert!(usage_metadata.is_none());
                 assert!(end_turn.is_none());
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_carries_prompt_cache_diagnostics_as_received() {
+        let diagnostics = json!({
+            "type": "cache_miss",
+            "reason": "input_changed",
+            "comparison_reusable_tokens": 2048,
+            "cache_missed_tokens": 1024
+        });
+        let completed = json!({
+            "type": "response.completed",
+            "response": { "id": "resp1", "prompt_cache_diagnostics": diagnostics }
+        })
+        .to_string();
+        let stream = stream::iter(vec![Ok(Bytes::from(format!(
+            "event: response.completed\ndata: {completed}\n\n"
+        )))])
+        .chain(stream::pending());
+        let stream: ByteStream = Box::pin(stream);
+
+        let (tx, mut rx) = mpsc::channel::<Result<ResponseEvent, ApiError>>(8);
+        tokio::spawn(process_sse(
+            stream,
+            tx,
+            idle_timeout(),
+            /*telemetry*/ None,
+        ));
+        let event = tokio::time::timeout(Duration::from_millis(1000), rx.recv())
+            .await
+            .expect("timed out waiting for the completed event");
+
+        match event {
+            Some(Ok(ResponseEvent::Completed { usage_metadata, .. })) => {
+                let metadata = usage_metadata.expect("diagnostics travel in the usage metadata");
+                assert_eq!(metadata.prompt_cache_diagnostics, Some(diagnostics));
+                assert_eq!(metadata.metadata, None);
             }
             other => panic!("unexpected event: {other:?}"),
         }

@@ -301,6 +301,16 @@ pub struct ResponsesApiRequest {
     pub client_metadata: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_programs: Option<AccessPrograms>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_options: Option<PromptCacheOptions>,
+}
+
+/// Responses `prompt_cache_options`: asks for `prompt_cache_diagnostics` on the response,
+/// comparing its prompt-cache use with an earlier response of the same organization. It never
+/// changes caching, the input or the output.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct PromptCacheOptions {
+    pub comparison_response_id: String,
 }
 
 impl<'a> From<&'a ResponsesApiRequest> for ResponseCreateWsRequest<'a> {
@@ -323,6 +333,7 @@ impl<'a> From<&'a ResponsesApiRequest> for ResponseCreateWsRequest<'a> {
             generate: None,
             client_metadata: request.client_metadata.clone(),
             access_programs: request.access_programs,
+            prompt_cache_options: request.prompt_cache_options.as_ref(),
         }
     }
 }
@@ -357,6 +368,8 @@ pub struct ResponseCreateWsRequest<'a> {
     pub client_metadata: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_programs: Option<AccessPrograms>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_options: Option<&'a PromptCacheOptions>,
 }
 
 pub fn response_create_client_metadata(

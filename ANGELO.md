@@ -8,7 +8,7 @@ latest stable release: each new one gets a branch `angelo/<tag>` with these
 patches carried over. The previous base, `rust-v0.162.0-alpha.17.2`, is on
 `angelo/cache-affinity-key`.
 
-The fork carries three patches and will be retired as soon as upstream Codex
+The fork carries four patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -103,6 +103,41 @@ OpenAI's signed host unchanged, so the position is found on this side:
 Upstream has no equivalent; the position could come from the host itself once
 it reports V8's message location.
 
+## The patch: prompt-cache miss diagnostics
+
+OpenAI's Responses API (GPT-5.6 and later) can say why a request missed the
+prompt cache: a request that sets `prompt_cache_options.comparison_response_id`
+to an earlier response gets a top-level `prompt_cache_diagnostics` object on
+its own response (`type` `cache_hit`, `cache_miss` with a `reason` such as
+`tools_changed` or `input_changed` and `cache_missed_tokens`,
+`comparison_response_not_found` or `unavailable`). It is best effort, free, and
+never changes caching, the input or the output. Angelo records the counts in
+its receipts and uses them beside its cache-read floors, so a prefix break is
+explained, not only detected.
+
+The patch:
+
+* adds an optional provider capability, `capabilities.prompt_cache_diagnostics`
+  (bool). Unset, only the built-in OpenAI provider on the platform Responses API
+  (API-key auth) asks; ChatGPT (Codex-backend) auth and custom providers do not.
+  A declared value wins, so a gateway that forwards to the Responses API (as
+  Angelo's team route does) declares `true`:
+
+  ```toml
+  [model_providers.angelo_gateway.capabilities]
+  prompt_cache_diagnostics = true
+  ```
+
+* where it asks, sends `prompt_cache_options.comparison_response_id` with the
+  ID of the last response the session completed, on HTTP and WebSocket requests
+  alike; the first request of a session sends nothing. The field is not a
+  WebSocket reuse property, so incremental requests are unaffected;
+* copies a completed response's `prompt_cache_diagnostics` object, as received,
+  into its `ResponseUsageMetadata`, so it reaches `rawResponse/completed`
+  (`usageMetadata.promptCacheDiagnostics`) and the rollout's raw event.
+
+Without the capability and on the ChatGPT backend, requests are byte-identical
+to upstream.
 
 ## Tests
 
@@ -122,6 +157,13 @@ it reports V8's message location.
   (`request_body_is_zstd_compressed_for_custom_provider_that_declares_it`,
   `request_body_is_not_compressed_for_custom_provider_without_declaration`): the
   bytes a custom provider receives.
+
+* `codex-rs/model-provider-info/src/model_provider_info_tests.rs`
+  (`prompt_cache_diagnostics_follow_declared_capability`), `codex-rs/codex-api/src/sse/responses.rs`
+  (`completed_carries_prompt_cache_diagnostics_as_received`) and
+  `codex-rs/core/tests/suite/prompt_cache_diagnostics.rs`: the decision for every
+  provider and auth, the comparison ID each request sends, and the diagnostics
+  reaching the raw completed event.
 
 * `codex-rs/code-mode-diagnostics/src/tests.rs`: unclosed parens, brackets and
   blocks, a missing comma, a bad arrow function, unterminated strings and
@@ -157,4 +199,6 @@ works unchanged; building it here also needs the prebuilt V8 archive that the
 When upstream ships equivalents, Angelo switches back to the upstream Codex
 CLI and this branch is no longer maintained. Until then, check each new
 release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`
-and the `responses_request_compression` function in `codex-rs/core/src/client.rs`.
+and the `responses_request_compression` function in `codex-rs/core/src/client.rs`;
+drop the prompt-cache diagnostics patch once upstream sends `prompt_cache_options`
+and forwards `prompt_cache_diagnostics` (`git grep -n prompt_cache_diagnostics <tag> -- codex-rs`).

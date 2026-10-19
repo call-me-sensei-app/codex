@@ -633,6 +633,21 @@ other non-default provider fields are not supported"
         }
     }
 
+    /// Whether Responses requests to this provider ask for prompt-cache miss diagnostics
+    /// (`prompt_cache_options.comparison_response_id`). A declared
+    /// `capabilities.prompt_cache_diagnostics` wins; otherwise only the OpenAI provider on the
+    /// platform Responses API (not Codex-backend auth) asks, where OpenAI documents the field.
+    /// Diagnostics never change caching or the model's output.
+    pub fn requests_prompt_cache_diagnostics(&self, uses_codex_backend_auth: bool) -> bool {
+        match self
+            .capabilities
+            .and_then(|capabilities| capabilities.prompt_cache_diagnostics)
+        {
+            Some(declared) => declared,
+            None => !uses_codex_backend_auth && self.is_openai(),
+        }
+    }
+
     pub fn supports_codex_backend_routes(&self) -> bool {
         self.is_openai()
             && self.base_url.as_deref().is_none_or(|base_url| {

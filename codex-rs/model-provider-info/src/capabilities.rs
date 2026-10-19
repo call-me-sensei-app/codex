@@ -17,6 +17,9 @@ pub struct ModelProviderCapabilities {
     pub remote_compaction: Option<RemoteCompactionSupport>,
     /// Request-body compression the provider's endpoint decodes; omission preserves provider defaults.
     pub request_compression: Option<RequestCompressionSupport>,
+    /// Whether the endpoint accepts Responses `prompt_cache_options.comparison_response_id` and
+    /// returns `prompt_cache_diagnostics`; omission preserves provider defaults.
+    pub prompt_cache_diagnostics: Option<bool>,
 }
 
 /// Remote context-compaction protocols supported by a model provider.

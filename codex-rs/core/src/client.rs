@@ -45,6 +45,7 @@ use codex_api::Compression;
 use codex_api::MemoriesClient as ApiMemoriesClient;
 use codex_api::MemorySummarizeInput as ApiMemorySummarizeInput;
 use codex_api::MemorySummarizeOutput as ApiMemorySummarizeOutput;
+use codex_api::PromptCacheOptions;
 use codex_api::Provider as ApiProvider;
 use codex_api::RawMemory as ApiRawMemory;
 use codex_api::RealtimeCallClient as ApiRealtimeCallClient;
@@ -221,6 +222,9 @@ struct ModelClientState {
     cached_websocket_session: StdMutex<WebsocketSession>,
     /// Last full tool list used for sampling, retained across turns and connection resets.
     last_inference_tools: StdMutex<Option<Arc<[ToolSpec]>>>,
+    /// ID of the last response this session completed: the comparison baseline for the next
+    /// request's prompt-cache diagnostics (`prompt_cache_options`), when the provider takes them.
+    last_completed_response_id: Arc<StdMutex<Option<String>>>,
 }
 
 enum ClientRouting {
@@ -385,6 +389,7 @@ impl NonIncrementalReason {
 // This is intentionally not a `PartialEq` implementation: request equality includes `input` and
 // `client_metadata`, while websocket reuse compares input and late tool-result metadata separately.
 // Access programs are authorized per response, including continuations, without replaying input.
+// Prompt-cache options only ask for diagnostics on each response; they never change its context.
 // Keep the destructuring exhaustive so new request fields require an explicit reuse decision.
 fn responses_request_properties_mismatch(
     previous: &ResponsesApiRequest,
@@ -406,6 +411,7 @@ fn responses_request_properties_mismatch(
         text: previous_text,
         client_metadata: _,
         access_programs: _,
+        prompt_cache_options: _,
     } = previous;
     let ResponsesApiRequest {
         model: current_model,
@@ -423,6 +429,7 @@ fn responses_request_properties_mismatch(
         text: current_text,
         client_metadata: _,
         access_programs: _,
+        prompt_cache_options: _,
     } = current;
 
     // Stream options control delivery for this response, not the context
@@ -599,6 +606,7 @@ impl ModelClient {
                 agent_identity_session_fallback: AgentIdentitySessionFallback::default(),
                 cached_websocket_session: StdMutex::new(WebsocketSession::default()),
                 last_inference_tools: StdMutex::new(None),
+                last_completed_response_id: Arc::default(),
             }),
             agent_identity_policy,
             prompt_cache_key_override: None,
@@ -1085,6 +1093,7 @@ impl ModelClient {
             text,
             client_metadata: Some(client_metadata),
             access_programs: None,
+            prompt_cache_options: None,
         };
         Ok(request)
     }
@@ -1191,6 +1200,28 @@ impl ModelClient {
             })
             .map(|config| config.headers.clone())
             .unwrap_or_default()
+    }
+
+    /// `prompt_cache_options` for the next request: diagnostics compared with the last response
+    /// this session completed, when the provider takes them. None for the first request.
+    fn prompt_cache_options(&self, auth: Option<&CodexAuth>) -> Option<PromptCacheOptions> {
+        if !self
+            .state
+            .provider
+            .info()
+            .requests_prompt_cache_diagnostics(auth.is_some_and(CodexAuth::uses_codex_backend))
+        {
+            return None;
+        }
+        let comparison_response_id = self
+            .state
+            .last_completed_response_id
+            .lock()
+            .ok()?
+            .clone()?;
+        Some(PromptCacheOptions {
+            comparison_response_id,
+        })
     }
 
     fn uses_codex_backend(&self, auth: Option<&CodexAuth>) -> bool {
@@ -1857,6 +1888,7 @@ impl ResponsesHttpExecutor<'_> {
                 prompt.cyber_access_program,
                 self.client.api_key_cyber_access_programs,
             )?;
+            request.prompt_cache_options = self.client.prompt_cache_options(client_setup.auth.as_ref());
             self.client
                 .prepare_response_items_for_request(&mut request.input);
             if crate::guardian::is_basic_session_source(&self.client.state.session_source) {
@@ -1897,6 +1929,7 @@ impl ResponsesHttpExecutor<'_> {
                         inference_trace_attempt,
                         Arc::clone(&self.client.state.provider),
                         interceptors,
+                        Arc::clone(&self.client.state.last_completed_response_id),
                     );
                     return Ok(stream);
                 }
@@ -2019,6 +2052,7 @@ impl ModelClientSession {
                 prompt.cyber_access_program,
                 self.client.api_key_cyber_access_programs,
             )?;
+            request.prompt_cache_options = self.client.prompt_cache_options(client_setup.auth.as_ref());
             let mut websocket_metadata = responses_metadata.clone();
             websocket_metadata.routing_hint = self.client.build_routing_hint_header(
                 client_setup.auth.as_ref(),
@@ -2243,6 +2277,7 @@ impl ModelClientSession {
                 inference_trace_attempt,
                 Arc::clone(&self.client.state.provider),
                 interceptors,
+                Arc::clone(&self.client.state.last_completed_response_id),
             );
             self.websocket_session.last_response_rx = Some(last_request_rx);
             return Ok(WebsocketStreamOutcome::Stream(stream));
@@ -2499,6 +2534,7 @@ fn map_response_stream(
     inference_trace_attempt: InferenceTraceAttempt,
     provider: SharedModelProvider,
     interceptors: Vec<Box<dyn codex_extension_api::ModelResponseInterceptor>>,
+    completed_response_id: Arc<StdMutex<Option<String>>>,
 ) -> (ResponseStream, oneshot::Receiver<LastResponse>) {
     let upstream_request_id = api_stream.upstream_request_id.take();
     let interrupt = api_stream.interrupt.take();
@@ -2508,6 +2544,7 @@ fn map_response_stream(
         session_telemetry,
         inference_trace_attempt,
         provider,
+        completed_response_id,
     );
     stream.interrupt = interrupt;
     (stream, last_response)
@@ -2519,6 +2556,7 @@ fn map_response_events<S>(
     session_telemetry: SessionTelemetry,
     inference_trace_attempt: InferenceTraceAttempt,
     provider: SharedModelProvider,
+    completed_response_id: Arc<StdMutex<Option<String>>>,
 ) -> (ResponseStream, oneshot::Receiver<LastResponse>)
 where
     S: futures::Stream<Item = std::result::Result<ResponseEvent, ApiError>>
@@ -2580,6 +2618,11 @@ where
                     end_turn,
                 }) => {
                     feedback_tags!(last_model_response_id = &response_id);
+                    if !response_id.is_empty()
+                        && let Ok(mut last) = completed_response_id.lock()
+                    {
+                        *last = Some(response_id.clone());
+                    }
                     if let Some(usage) = &token_usage {
                         session_telemetry.sse_event_completed(usage, ttft_ms);
                     }

@@ -959,3 +959,34 @@ fn responses_request_compression_follows_declared_capability() {
             .compresses_responses_requests(/*uses_codex_backend_auth*/ true)
     );
 }
+
+#[test]
+fn prompt_cache_diagnostics_follow_declared_capability() {
+    let declaring = |prompt_cache_diagnostics| ModelProviderInfo {
+        name: "Gateway".into(),
+        capabilities: Some(ModelProviderCapabilities {
+            prompt_cache_diagnostics,
+            ..Default::default()
+        }),
+        ..ModelProviderInfo::default()
+    };
+    let openai = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+
+    // Defaults: the platform Responses API only, never the Codex backend or a custom provider.
+    assert!(openai.requests_prompt_cache_diagnostics(/*uses_codex_backend_auth*/ false));
+    assert!(!openai.requests_prompt_cache_diagnostics(/*uses_codex_backend_auth*/ true));
+    assert!(!declaring(None).requests_prompt_cache_diagnostics(/*uses_codex_backend_auth*/ false));
+
+    // A declared capability decides, whatever the auth.
+    for uses_codex_backend_auth in [false, true] {
+        assert!(declaring(Some(true)).requests_prompt_cache_diagnostics(uses_codex_backend_auth));
+        assert!(!declaring(Some(false)).requests_prompt_cache_diagnostics(uses_codex_backend_auth));
+        assert!(
+            !ModelProviderInfo {
+                capabilities: declaring(Some(false)).capabilities,
+                ..openai.clone()
+            }
+            .requests_prompt_cache_diagnostics(uses_codex_backend_auth)
+        );
+    }
+}

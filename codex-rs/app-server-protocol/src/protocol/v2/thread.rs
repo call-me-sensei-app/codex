@@ -1980,6 +1980,11 @@ pub struct RawResponseCompletedNotification {
 pub struct ResponseUsageMetadata {
     pub amount: Option<String>,
     pub metadata: Option<JsonValue>,
+    /// The response's `prompt_cache_diagnostics`, when the request asked for them: best effort,
+    /// as the upstream service reported them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub prompt_cache_diagnostics: Option<JsonValue>,
 }
 
 impl From<codex_protocol::ResponseUsageMetadata> for ResponseUsageMetadata {
@@ -1987,6 +1992,7 @@ impl From<codex_protocol::ResponseUsageMetadata> for ResponseUsageMetadata {
         Self {
             amount: value.amount,
             metadata: value.metadata,
+            prompt_cache_diagnostics: value.prompt_cache_diagnostics,
         }
     }
 }

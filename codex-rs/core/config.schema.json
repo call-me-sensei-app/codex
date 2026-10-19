@@ -2790,6 +2790,10 @@
           "description": "Whether hosted web search may access the live web.",
           "type": "boolean"
         },
+        "prompt_cache_diagnostics": {
+          "description": "Whether the endpoint accepts Responses `prompt_cache_options.comparison_response_id` and returns `prompt_cache_diagnostics`; omission preserves provider defaults.",
+          "type": "boolean"
+        },
         "remote_compaction": {
           "allOf": [
             {
