@@ -10,7 +10,10 @@
             "null"
           ]
         },
-        "metadata": true
+        "metadata": true,
+        "promptCacheDiagnostics": {
+          "description": "The response's `prompt_cache_diagnostics`, when the request asked for them: best effort, as the upstream service reported them."
+        }
       },
       "type": "object"
     },

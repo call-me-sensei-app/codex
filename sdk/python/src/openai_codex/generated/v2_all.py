@@ -4118,6 +4118,13 @@ class ResponseUsageMetadata(BaseModel):
     )
     amount: str | None = None
     metadata: Any | None = None
+    prompt_cache_diagnostics: Annotated[
+        Any | None,
+        Field(
+            alias="promptCacheDiagnostics",
+            description="The response's `prompt_cache_diagnostics`, when the request asked for them: best effort, as the upstream service reported them.",
+        ),
+    ] = None
 
 
 class SearchResponsesApiWebSearchAction(BaseModel):

@@ -6,4 +6,9 @@ import type { JsonValue } from "../serde_json/JsonValue";
 /**
  * Usage metadata reported for one upstream response.
  */
-export type ResponseUsageMetadata = { amount: string | null, metadata: JsonValue | null, };
+export type ResponseUsageMetadata = { amount: string | null, metadata: JsonValue | null,
+/**
+ * The response's `prompt_cache_diagnostics`, when the request asked for them: best effort,
+ * as the upstream service reported them.
+ */
+promptCacheDiagnostics?: JsonValue, };
