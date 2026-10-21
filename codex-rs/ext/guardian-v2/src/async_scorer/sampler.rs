@@ -254,6 +254,7 @@ impl LunaSampler {
             client_metadata: None,
             access_programs: None,
             prompt_cache_options: None,
+            prompt_cache_breakpoint: None,
         };
         execution::SamplingExecution {
             auth_owner_generation,

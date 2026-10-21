@@ -34,6 +34,7 @@ use std::time::Duration;
 mod capabilities;
 mod gateway_oauth;
 pub use capabilities::ModelProviderCapabilities;
+pub use capabilities::PromptCacheTtl;
 pub use capabilities::RemoteCompactionSupport;
 pub use capabilities::RequestCompressionSupport;
 pub use gateway_oauth::GatewayOAuthConfig;
@@ -646,6 +647,17 @@ other non-default provider fields are not supported"
             Some(declared) => declared,
             None => !uses_codex_backend_auth && self.is_openai(),
         }
+    }
+
+    /// The lifetime of an explicit cache breakpoint at the end of the static opening, when the
+    /// provider declares `capabilities.prompt_cache_static_ttl`. None without the declaration and
+    /// always None with Codex-backend auth: that endpoint documents no breakpoint field.
+    pub fn static_prefix_cache_ttl(&self, uses_codex_backend_auth: bool) -> Option<PromptCacheTtl> {
+        if uses_codex_backend_auth {
+            return None;
+        }
+        self.capabilities
+            .and_then(|capabilities| capabilities.prompt_cache_static_ttl)
     }
 
     pub fn supports_codex_backend_routes(&self) -> bool {

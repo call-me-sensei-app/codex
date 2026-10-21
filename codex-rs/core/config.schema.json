@@ -2794,6 +2794,14 @@
           "description": "Whether the endpoint accepts Responses `prompt_cache_options.comparison_response_id` and returns `prompt_cache_diagnostics`; omission preserves provider defaults.",
           "type": "boolean"
         },
+        "prompt_cache_static_ttl": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/PromptCacheTtl"
+            }
+          ],
+          "description": "Lifetime of an explicit Responses cache breakpoint at the end of the static opening (the leading `additional_tools` and developer messages; `prompt_cache_breakpoint.ttl`, GPT-5.6+). Omission sends no explicit breakpoint. Never used with Codex-backend (ChatGPT plan) auth."
+        },
         "remote_compaction": {
           "allOf": [
             {
@@ -3800,6 +3808,14 @@
         }
       },
       "type": "object"
+    },
+    "PromptCacheTtl": {
+      "description": "Responses prompt-cache lifetimes (OpenAI GPT-5.6+): the 30-minute default and the 12-hour minimum, whose writes cost 1.25x and 2.5x input; reads cost the same.",
+      "enum": [
+        "30m",
+        "12h"
+      ],
+      "type": "string"
     },
     "RawMcpServerConfig": {
       "additionalProperties": false,

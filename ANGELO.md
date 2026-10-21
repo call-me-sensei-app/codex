@@ -143,6 +143,44 @@ The patch:
 Without the capability and on the ChatGPT backend, requests are byte-identical
 to upstream.
 
+## The patch: a longer-lived static opening (12-hour prompt cache)
+
+OpenAI's Responses API (GPT-5.6 and later; changelog 2026-10-20) lets a request
+choose each cache write's minimum lifetime: the default `"30m"` (writes 1.25x
+input) or `"12h"` (writes 2.5x input); reads cost the same. A token is billed
+once, at the longest lifetime of the writes that cover it. An agent's opening
+(tools and developer instructions) is the same for every chat of a build, so a
+12-hour write there is read across gaps longer than 30 minutes, while the
+conversation, which changes every turn, stays on the cheaper 30-minute writes.
+
+The patch:
+
+* adds an optional provider capability, `capabilities.prompt_cache_static_ttl`
+  (`"30m"` or `"12h"`). There is no default (it changes what writes cost), and it
+  is never used with ChatGPT (Codex-backend) auth, whose endpoint documents no
+  breakpoint field:
+
+  ```toml
+  [model_providers.angelo_gateway.capabilities]
+  prompt_cache_static_ttl = "12h"
+  ```
+
+* where declared, puts `prompt_cache_breakpoint: {"mode": "explicit", "ttl": ...}`
+  on the last content block of the request's leading run of developer items
+  (`additional_tools` and developer messages, before the environment context
+  and the first user message), on HTTP and WebSocket requests and on a WebSocket
+  warm-up (it writes the opening that continuations reuse). The request keeps
+  the implicit breakpoint and its default lifetime. A WebSocket continuation
+  (`previous_response_id`) carries no breakpoint. The placement is computed from
+  the items when the request is serialized (`static_prefix_breakpoint_index`);
+* serializes the HTTP body through the same wire struct as the WebSocket
+  request; without a breakpoint the bytes are those of the former derive
+  (pinned by a test).
+
+The write split arrives in the response's `usage`
+(`cache_write_tokens_details.ttl_30m_tokens` / `ttl_12h_tokens`), which
+`rawResponse/completed` already carries as `usageMetadata.metadata`.
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -168,6 +206,11 @@ to upstream.
   `codex-rs/core/tests/suite/prompt_cache_diagnostics.rs`: the decision for every
   provider and auth, the comparison ID each request sends, and the diagnostics
   reaching the raw completed event.
+
+* `codex-rs/model-provider-info/src/model_provider_info_tests.rs`
+  (`static_prefix_cache_ttl_follows_declared_capability_never_on_codex_backend`) and
+  `codex-rs/codex-api/src/common_prompt_cache_breakpoint_tests.rs`: no default, never on the
+  Codex backend, the breakpoint's placement, byte parity without one, and continuations.
 
 * `codex-rs/code-mode-diagnostics/src/tests.rs`: unclosed parens, brackets and
   blocks, a missing comma, a bad arrow function, unterminated strings and
@@ -205,4 +248,6 @@ CLI and this branch is no longer maintained. Until then, check each new
 release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`
 and the `responses_request_compression` function in `codex-rs/core/src/client.rs`;
 drop the prompt-cache diagnostics patch once upstream sends `prompt_cache_options`
-and forwards `prompt_cache_diagnostics` (`git grep -n prompt_cache_diagnostics <tag> -- codex-rs`).
+and forwards `prompt_cache_diagnostics` (`git grep -n prompt_cache_diagnostics <tag> -- codex-rs`),
+and the static-opening patch once upstream places a lifetime-bearing breakpoint on the opening
+(`git grep -n prompt_cache_breakpoint <tag> -- codex-rs`).

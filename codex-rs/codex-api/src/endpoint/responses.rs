@@ -1,5 +1,6 @@
 use crate::auth::SharedAuthProvider;
 use crate::common::ResponseStream;
+use crate::common::ResponseCreateWsRequest;
 use crate::common::ResponsesApiRequest;
 use crate::endpoint::session::EndpointSession;
 use crate::error::ApiError;
@@ -80,7 +81,8 @@ impl<T: HttpTransport> ResponsesClient<T> {
             compression,
             turn_state,
         } = options;
-        let body = EncodedJsonBody::encode(&request)
+        // The wire form (same bytes as the derive, plus the static-prefix breakpoint if any).
+        let body = EncodedJsonBody::encode(&ResponseCreateWsRequest::from(&request))
             .map_err(|e| ApiError::Stream(format!("failed to encode responses request: {e}")))?;
 
         let mut headers = extra_headers;

@@ -990,3 +990,36 @@ fn prompt_cache_diagnostics_follow_declared_capability() {
         );
     }
 }
+
+#[test]
+fn static_prefix_cache_ttl_follows_declared_capability_never_on_codex_backend() {
+    let declaring = |prompt_cache_static_ttl| ModelProviderInfo {
+        name: "Gateway".into(),
+        capabilities: Some(ModelProviderCapabilities {
+            prompt_cache_static_ttl,
+            ..Default::default()
+        }),
+        ..ModelProviderInfo::default()
+    };
+    let openai = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+
+    // No default anywhere: an explicit breakpoint changes what writes cost.
+    assert_eq!(openai.static_prefix_cache_ttl(/*uses_codex_backend_auth*/ false), None);
+    assert_eq!(declaring(None).static_prefix_cache_ttl(/*uses_codex_backend_auth*/ false), None);
+    assert_eq!(
+        declaring(Some(PromptCacheTtl::TwelveHours))
+            .static_prefix_cache_ttl(/*uses_codex_backend_auth*/ false),
+        Some(PromptCacheTtl::TwelveHours)
+    );
+    // The ChatGPT-plan backend never gets one, whatever is declared.
+    assert_eq!(
+        declaring(Some(PromptCacheTtl::TwelveHours))
+            .static_prefix_cache_ttl(/*uses_codex_backend_auth*/ true),
+        None
+    );
+    assert_eq!(PromptCacheTtl::TwelveHours.as_wire(), "12h");
+    assert_eq!(PromptCacheTtl::ThirtyMinutes.as_wire(), "30m");
+    let parsed: ModelProviderCapabilities =
+        toml::from_str("prompt_cache_static_ttl = \"12h\"").expect("capabilities");
+    assert_eq!(parsed.prompt_cache_static_ttl, Some(PromptCacheTtl::TwelveHours));
+}

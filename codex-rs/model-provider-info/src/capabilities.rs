@@ -20,6 +20,30 @@ pub struct ModelProviderCapabilities {
     /// Whether the endpoint accepts Responses `prompt_cache_options.comparison_response_id` and
     /// returns `prompt_cache_diagnostics`; omission preserves provider defaults.
     pub prompt_cache_diagnostics: Option<bool>,
+    /// Lifetime of an explicit Responses cache breakpoint at the end of the static opening (the
+    /// leading `additional_tools` and developer messages; `prompt_cache_breakpoint.ttl`, GPT-5.6+).
+    /// Omission sends no explicit breakpoint. Never used with Codex-backend (ChatGPT plan) auth.
+    pub prompt_cache_static_ttl: Option<PromptCacheTtl>,
+}
+
+/// Responses prompt-cache lifetimes (OpenAI GPT-5.6+): the 30-minute default and the 12-hour
+/// minimum, whose writes cost 1.25x and 2.5x input; reads cost the same.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+pub enum PromptCacheTtl {
+    #[serde(rename = "30m")]
+    ThirtyMinutes,
+    #[serde(rename = "12h")]
+    TwelveHours,
+}
+
+impl PromptCacheTtl {
+    /// The wire value (`"30m"` or `"12h"`).
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::ThirtyMinutes => "30m",
+            Self::TwelveHours => "12h",
+        }
+    }
 }
 
 /// Remote context-compaction protocols supported by a model provider.

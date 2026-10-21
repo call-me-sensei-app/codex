@@ -43,6 +43,8 @@ pub use crate::common::ResponseId;
 pub use crate::common::ResponseInterrupt;
 pub use crate::common::ResponseStream;
 pub use crate::common::PromptCacheOptions;
+pub use crate::common::StaticPrefixBreakpoint;
+pub use crate::common::static_prefix_breakpoint_index;
 pub use crate::common::ResponsesApiRequest;
 pub use crate::common::ResponsesApiTools;
 pub use crate::common::ResponsesWsRequest;

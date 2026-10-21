@@ -303,6 +303,79 @@ pub struct ResponsesApiRequest {
     pub access_programs: Option<AccessPrograms>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_options: Option<PromptCacheOptions>,
+    /// An explicit cache breakpoint at the end of the static opening; applied on the wire only
+    /// (`ResponseCreateWsRequest`'s serializer), never part of this struct's own serialization.
+    #[serde(skip)]
+    pub prompt_cache_breakpoint: Option<StaticPrefixBreakpoint>,
+}
+
+/// An explicit Responses prompt-cache breakpoint at the end of the request's leading run of
+/// developer items (`additional_tools` and developer messages): the static opening that comes
+/// before the environment context and the conversation. OpenAI (GPT-5.6+) writes the tokens it
+/// covers at `ttl` (`"12h"` or `"30m"`); the implicit breakpoint keeps the rest at the request's
+/// default lifetime. The wire form is `prompt_cache_breakpoint: {"mode": "explicit", "ttl": ...}`
+/// on that item's last content block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaticPrefixBreakpoint {
+    pub ttl: String,
+}
+
+/// Index of the developer message that ends the leading developer run, if it has content.
+pub fn static_prefix_breakpoint_index(items: &[ResponseItem]) -> Option<usize> {
+    let mut found = None;
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            ResponseItem::AdditionalTools { role, .. } if role == "developer" => {}
+            ResponseItem::Message { role, content, .. } if role == "developer" => {
+                if !content.is_empty() {
+                    found = Some(index);
+                }
+            }
+            _ => break,
+        }
+    }
+    found
+}
+
+/// The request's input on the wire, with the static-prefix breakpoint (if any) on its item.
+struct WireInput<'a> {
+    items: &'a [ResponseItem],
+    breakpoint: Option<&'a StaticPrefixBreakpoint>,
+}
+
+impl Serialize for WireInput<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::Error as _;
+        use serde::ser::SerializeSeq;
+        let marked = self
+            .breakpoint
+            .and_then(|breakpoint| static_prefix_breakpoint_index(self.items).map(|at| (at, breakpoint)));
+        let mut sequence = serializer.serialize_seq(Some(self.items.len()))?;
+        for (index, item) in self.items.iter().enumerate() {
+            match marked {
+                Some((at, breakpoint)) if at == index => {
+                    let mut value = serde_json::to_value(item).map_err(S::Error::custom)?;
+                    if let Some(block) = value
+                        .get_mut("content")
+                        .and_then(Value::as_array_mut)
+                        .and_then(|content| content.last_mut())
+                        .and_then(Value::as_object_mut)
+                    {
+                        block.insert(
+                            "prompt_cache_breakpoint".to_string(),
+                            serde_json::json!({"mode": "explicit", "ttl": breakpoint.ttl}),
+                        );
+                    }
+                    sequence.serialize_element(&value)?;
+                }
+                _ => sequence.serialize_element(item)?,
+            }
+        }
+        sequence.end()
+    }
 }
 
 /// Responses `prompt_cache_options`: asks for `prompt_cache_diagnostics` on the response,
@@ -334,42 +407,83 @@ impl<'a> From<&'a ResponsesApiRequest> for ResponseCreateWsRequest<'a> {
             client_metadata: request.client_metadata.clone(),
             access_programs: request.access_programs,
             prompt_cache_options: request.prompt_cache_options.as_ref(),
+            prompt_cache_breakpoint: request.prompt_cache_breakpoint.as_ref(),
         }
     }
 }
 
-#[derive(Debug, Serialize)]
+/// One Responses request as sent on the wire (WebSocket `response.create`, and the HTTP body via
+/// `ResponseCreateWsRequest::from`). Serialized by hand so the static-prefix breakpoint can be
+/// placed on its input item; the field order and omissions are those of the former derive.
+#[derive(Debug)]
 pub struct ResponseCreateWsRequest<'a> {
-    // Keep routing fields first: serde serializes struct fields in declaration order, and
-    // gateways may inspect request bodies incrementally before potentially multi-megabyte input.
+    // Keep routing fields first: gateways may inspect request bodies incrementally before
+    // potentially multi-megabyte input.
     pub model: &'a str,
     pub stream: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_response_id: Option<String>,
     pub input: &'a [ResponseItem],
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<&'a RawValue>,
     pub tool_choice: &'a str,
     pub parallel_tool_calls: bool,
     pub reasoning: Option<&'a Reasoning>,
     pub store: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_options: Option<&'a StreamOptions>,
     pub include: &'a [String],
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<&'a TextControls>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub generate: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_metadata: Option<HashMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub access_programs: Option<AccessPrograms>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_options: Option<&'a PromptCacheOptions>,
+    /// Applied to `input` when serialized; a continuation (`previous_response_id`) carries none.
+    pub prompt_cache_breakpoint: Option<&'a StaticPrefixBreakpoint>,
+}
+
+impl Serialize for ResponseCreateWsRequest<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        fn optional<S: SerializeStruct, T: Serialize + ?Sized>(
+            state: &mut S,
+            key: &'static str,
+            value: Option<&T>,
+        ) -> Result<(), S::Error> {
+            match value {
+                Some(value) => state.serialize_field(key, value),
+                None => state.skip_field(key),
+            }
+        }
+        let mut state = serializer.serialize_struct("ResponseCreateWsRequest", 18)?;
+        state.serialize_field("model", self.model)?;
+        state.serialize_field("stream", &self.stream)?;
+        optional(&mut state, "service_tier", self.service_tier)?;
+        optional(&mut state, "previous_response_id", self.previous_response_id.as_ref())?;
+        state.serialize_field(
+            "input",
+            &WireInput {
+                items: self.input,
+                breakpoint: self.prompt_cache_breakpoint,
+            },
+        )?;
+        optional(&mut state, "tools", self.tools)?;
+        state.serialize_field("tool_choice", self.tool_choice)?;
+        state.serialize_field("parallel_tool_calls", &self.parallel_tool_calls)?;
+        state.serialize_field("reasoning", &self.reasoning)?;
+        state.serialize_field("store", &self.store)?;
+        optional(&mut state, "stream_options", self.stream_options)?;
+        state.serialize_field("include", self.include)?;
+        optional(&mut state, "prompt_cache_key", self.prompt_cache_key)?;
+        optional(&mut state, "text", self.text)?;
+        optional(&mut state, "generate", self.generate.as_ref())?;
+        optional(&mut state, "client_metadata", self.client_metadata.as_ref())?;
+        optional(&mut state, "access_programs", self.access_programs.as_ref())?;
+        optional(&mut state, "prompt_cache_options", self.prompt_cache_options)?;
+        state.end()
+    }
 }
 
 pub fn response_create_client_metadata(
@@ -448,3 +562,7 @@ impl Stream for ResponseStream {
         self.rx_event.poll_recv(cx)
     }
 }
+
+#[cfg(test)]
+#[path = "common_prompt_cache_breakpoint_tests.rs"]
+mod prompt_cache_breakpoint_tests;

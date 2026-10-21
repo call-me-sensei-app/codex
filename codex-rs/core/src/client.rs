@@ -63,6 +63,7 @@ use codex_api::ResponsesWebsocketConnection as ApiWebSocketConnection;
 use codex_api::ResponsesWsRequest;
 use codex_api::SharedAuthProvider;
 use codex_api::SseTelemetry;
+use codex_api::StaticPrefixBreakpoint;
 use codex_api::StreamOptions;
 use codex_api::TransportError;
 use codex_api::WebsocketTelemetry;
@@ -412,6 +413,7 @@ fn responses_request_properties_mismatch(
         client_metadata: _,
         access_programs: _,
         prompt_cache_options: _,
+        prompt_cache_breakpoint: _,
     } = previous;
     let ResponsesApiRequest {
         model: current_model,
@@ -430,6 +432,7 @@ fn responses_request_properties_mismatch(
         client_metadata: _,
         access_programs: _,
         prompt_cache_options: _,
+        prompt_cache_breakpoint: _,
     } = current;
 
     // Stream options control delivery for this response, not the context
@@ -1094,6 +1097,7 @@ impl ModelClient {
             client_metadata: Some(client_metadata),
             access_programs: None,
             prompt_cache_options: None,
+            prompt_cache_breakpoint: None,
         };
         Ok(request)
     }
@@ -1217,6 +1221,19 @@ impl ModelClient {
         Some(PromptCacheOptions {
             comparison_response_id,
         })
+    }
+
+    /// The explicit cache breakpoint at the end of the static opening for the next request, when the
+    /// provider declares its lifetime (`capabilities.prompt_cache_static_ttl`); never on the
+    /// Codex backend. The opening is written at that lifetime, the rest at the request default.
+    fn prompt_cache_breakpoint(&self, auth: Option<&CodexAuth>) -> Option<StaticPrefixBreakpoint> {
+        self.state
+            .provider
+            .info()
+            .static_prefix_cache_ttl(auth.is_some_and(CodexAuth::uses_codex_backend))
+            .map(|ttl| StaticPrefixBreakpoint {
+                ttl: ttl.as_wire().to_string(),
+            })
     }
 
     fn uses_codex_backend(&self, auth: Option<&CodexAuth>) -> bool {
@@ -1885,6 +1902,8 @@ impl ResponsesHttpExecutor<'_> {
             )?;
             request.prompt_cache_options =
                 self.client.prompt_cache_options(client_setup.auth.as_ref());
+            request.prompt_cache_breakpoint =
+                self.client.prompt_cache_breakpoint(client_setup.auth.as_ref());
             self.client
                 .prepare_response_items_for_request(&mut request.input);
             if crate::guardian::is_basic_session_source(&self.client.state.session_source) {
@@ -2053,6 +2072,9 @@ impl ModelClientSession {
                 request.prompt_cache_options =
                     self.client.prompt_cache_options(client_setup.auth.as_ref());
             }
+            // A warm-up carries it too: it writes the opening that later continuations reuse.
+            request.prompt_cache_breakpoint =
+                self.client.prompt_cache_breakpoint(client_setup.auth.as_ref());
             let mut websocket_metadata = responses_metadata.clone();
             websocket_metadata.routing_hint = self.client.build_routing_hint_header(
                 client_setup.auth.as_ref(),
@@ -2194,6 +2216,10 @@ impl ModelClientSession {
                 ),
                 ..ResponseCreateWsRequest::from(&request)
             };
+            if ws_payload.previous_response_id.is_some() {
+                // A continuation sends only new items; the opening and its breakpoint were sent before.
+                ws_payload.prompt_cache_breakpoint = None;
+            }
             self.client.set_guardian_metadata(
                 &mut ws_payload.client_metadata,
                 responses_metadata.parent_response_id.as_deref(),
