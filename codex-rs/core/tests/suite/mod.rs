@@ -72,6 +72,7 @@ mod client_websockets;
 mod cloud_config;
 mod code_mode;
 mod code_mode_elicitation;
+mod code_mode_host_call_hold;
 mod code_mode_model_messages;
 mod codex_apps_protocol;
 mod codex_delegate;
