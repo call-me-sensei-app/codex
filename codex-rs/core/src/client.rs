@@ -733,9 +733,13 @@ impl ModelClient {
 
     // ChatGPT derives cache affinity from the Responses session-id header. Keep the
     // actual session identity in turn metadata, hooks, and history/notes requests.
+    // A root thread's custom prompt-cache key routes it too: the body key alone does
+    // not reach a warm cache there (ANGELO.md).
     fn responses_session_id(&self, metadata: &CodexResponsesMetadata) -> String {
         if self.state.session_source.is_non_root_agent() {
             metadata.session_id.clone()
+        } else if let PromptCacheKey::Custom(key) = &self.prompt_cache_key_policy {
+            key.clone()
         } else {
             self.session_derived_cache_key(metadata)
         }

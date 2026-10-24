@@ -60,6 +60,11 @@ async fn prompt_cache_key_policy_applies_across_turns(policy: PromptCacheKey) ->
     start_with_prompt_cache_key(&mut test, policy.clone()).await?;
     let session_id = test.session_configured.session_id.to_string();
     let expected_key = expected_prompt_cache_key(&policy, &session_id);
+    // Angelo fork: a custom key is also the session-id header, which ChatGPT routes by.
+    let expected_session_header = match &policy {
+        PromptCacheKey::Custom(key) => key.clone(),
+        PromptCacheKey::SessionDerived | PromptCacheKey::Omit => session_id.clone(),
+    };
 
     for turn in ["first", "second"] {
         let response = mount_sse_once(&server, sse(vec![ev_completed(turn)])).await;
@@ -74,7 +79,7 @@ async fn prompt_cache_key_policy_applies_across_turns(policy: PromptCacheKey) ->
             ),
             (
                 expected_key.as_ref(),
-                Some(session_id.clone()),
+                Some(expected_session_header.clone()),
                 Some(test.session_configured.thread_id.to_string()),
             ),
         );

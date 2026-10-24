@@ -157,10 +157,11 @@ pub struct ThreadStartParams {
     pub selected_capability_roots: Option<Vec<SelectedCapabilityRoot>>,
     /// Prompt-cache key for this thread's model requests: 1-64 visible ASCII
     /// characters. When set, it is sent as the Responses `prompt_cache_key`
-    /// instead of the key Codex derives from the thread, so new threads that
-    /// share a key and an identical prompt prefix can reuse the cached prefix.
-    /// The thread ID stays the thread's identity everywhere else. The key is
-    /// not persisted: pass it again on `thread/resume`.
+    /// and `session-id` header instead of the key Codex derives from the
+    /// thread, so new threads that share a key and an identical prompt prefix
+    /// can reuse the cached prefix. The thread ID stays the thread's identity
+    /// everywhere else. The key is not persisted: pass it again on
+    /// `thread/resume`.
     #[experimental("thread/start.cacheAffinityKey")]
     #[ts(optional = nullable)]
     pub cache_affinity_key: Option<String>,
