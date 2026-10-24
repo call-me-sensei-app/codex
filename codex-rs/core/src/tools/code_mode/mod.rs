@@ -1,6 +1,7 @@
 mod cell_sources;
 mod delegate;
 mod execute_handler;
+mod host_call_hold;
 pub(crate) mod execute_spec;
 mod output;
 mod response_adapter;
@@ -148,6 +149,38 @@ impl CodeModeService {
             .await?
             .execute(request, delegate, preempt)
             .await
+    }
+
+    /// Holds a yielded cell open while it waits on a host tool (`host_call_hold`). `observed` is how
+    /// long the request that produced `response` took; `yield_time_ms` is the yield time it asked
+    /// for (the exec default when unset).
+    pub(crate) async fn hold_for_host_calls(
+        &self,
+        response: RuntimeResponse,
+        observed: Duration,
+        yield_time_ms: Option<u64>,
+        preempt: Option<CancellationToken>,
+    ) -> RuntimeResponse {
+        let yield_time =
+            Duration::from_millis(yield_time_ms.unwrap_or(self.default_exec_yield_time_ms));
+        host_call_hold::hold_open(
+            response,
+            observed,
+            yield_time,
+            &self.dispatch_broker.pending_host_calls,
+            preempt.as_ref(),
+            host_call_hold::HOLD_CEILING,
+            |cell_id, period| {
+                self.wait(
+                    codex_code_mode::WaitRequest {
+                        cell_id,
+                        yield_time_ms: u64::try_from(period.as_millis()).unwrap_or(u64::MAX),
+                    },
+                    preempt.clone(),
+                )
+            },
+        )
+        .await
     }
 
     pub(crate) async fn wait(
