@@ -193,6 +193,18 @@ the choice unset. Ephemeral threads cannot save it.
 Use `thread/metadata/update` for later changes. This preference does not select
 `turn/start.cyberAccessProgram` or grant access to an access program.
 
+# Cache affinity key (experimental, Angelo fork)
+
+`thread/start`, `thread/resume` and `thread/fork` accept `cacheAffinityKey`
+(1-64 visible ASCII characters) with the `experimentalApi` opt-in. It sets the
+thread's `PromptCacheKey` to that custom key, so model requests send it as
+`prompt_cache_key` in place of the key Codex derives from the thread, and new
+threads sharing a key and an identical prompt prefix can reuse the cached
+prefix. The thread ID remains the thread's identity everywhere else. The key is
+not persisted: pass it on every `thread/resume` that should keep it (it is
+ignored when the thread is already loaded). See `ANGELO.md` at the repository
+root.
+
 # Application network policy
 
 App-server loads application network policy at startup and existing explicit
