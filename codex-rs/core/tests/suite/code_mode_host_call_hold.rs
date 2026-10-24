@@ -236,7 +236,7 @@ async fn exec_that_asks_to_yield_is_not_held_for_a_pending_host_call() -> Result
             ev_custom_tool_call(
                 "call-1",
                 "exec",
-                "// @exec: {\"yield_time_ms\": 10000}\nconst status = tools.workers_status({});\ntext(\"started\");\nyield_control();\ntext(JSON.stringify(await status));",
+                "// @exec: {\"yield_time_ms\": 10000}\nconst status = tools.workers_status({});\nawait new Promise((resolve) => setTimeout(resolve, 300));\ntext(\"started\");\nyield_control();\ntext(JSON.stringify(await status));",
             ),
             ev_completed("resp-1"),
         ]),
@@ -257,7 +257,8 @@ async fn exec_that_asks_to_yield_is_not_held_for_a_pending_host_call() -> Result
         _ => None,
     })
     .await;
-    // The model gets the yield while the host call is still unanswered.
+    // The model gets the yield while the host call is still unanswered. (The cell sleeps 300 ms
+    // before yielding so that core has the call pending: a hold would then keep the exec open.)
     let output = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             if let Some(request) = after_exec.requests().into_iter().next() {
