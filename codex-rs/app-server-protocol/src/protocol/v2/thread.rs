@@ -155,6 +155,15 @@ pub struct ThreadStartParams {
     #[experimental("thread/start.selectedCapabilityRoots")]
     #[ts(optional = nullable)]
     pub selected_capability_roots: Option<Vec<SelectedCapabilityRoot>>,
+    /// Prompt-cache key for this thread's model requests: 1-64 visible ASCII
+    /// characters. When set, it is sent as the Responses `prompt_cache_key`
+    /// instead of the key Codex derives from the thread, so new threads that
+    /// share a key and an identical prompt prefix can reuse the cached prefix.
+    /// The thread ID stays the thread's identity everywhere else. The key is
+    /// not persisted: pass it again on `thread/resume`.
+    #[experimental("thread/start.cacheAffinityKey")]
+    #[ts(optional = nullable)]
+    pub cache_affinity_key: Option<String>,
     /// Test-only experimental field used to validate experimental gating and
     /// schema filtering behavior in a stable way.
     #[experimental("thread/start.mockExperimentalField")]
@@ -441,6 +450,12 @@ pub struct ThreadResumeParams {
     #[experimental("thread/resume.initialTurnsPage")]
     #[ts(optional = nullable)]
     pub initial_turns_page: Option<ThreadResumeInitialTurnsPageParams>,
+    /// Prompt-cache key for the resumed session (see
+    /// `thread/start.cacheAffinityKey`). Omitted: the key Codex derives from
+    /// the thread. Ignored when the thread is already loaded.
+    #[experimental("thread/resume.cacheAffinityKey")]
+    #[ts(optional = nullable)]
+    pub cache_affinity_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]
@@ -658,6 +673,11 @@ pub struct ThreadForkParams {
     #[experimental("thread/fork.deferGoalContinuation")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defer_goal_continuation: bool,
+    /// Prompt-cache key for the fork (see `thread/start.cacheAffinityKey`).
+    /// Omitted: the key Codex derives for a fork.
+    #[experimental("thread/fork.cacheAffinityKey")]
+    #[ts(optional = nullable)]
+    pub cache_affinity_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS, ExperimentalApi)]

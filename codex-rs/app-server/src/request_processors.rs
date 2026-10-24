@@ -341,6 +341,7 @@ use codex_core::ForkSnapshot;
 use codex_core::McpManager;
 use codex_core::NewThread;
 use codex_core::NotSubmittedReason;
+use codex_core::PromptCacheKey;
 #[cfg(test)]
 use codex_core::SessionMeta;
 use codex_core::StartThreadOptions;
