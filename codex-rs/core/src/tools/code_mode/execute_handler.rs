@@ -140,6 +140,17 @@ impl CodeModeExecuteHandler {
             .initial_response()
             .await
             .map_err(FunctionCallError::RespondToModel)?;
+        let response = exec
+            .session
+            .services
+            .code_mode_service
+            .hold_for_host_calls(
+                response,
+                started_at.elapsed(),
+                args.yield_time_ms,
+                step_context.preempt.clone(),
+            )
+            .await;
         if let Some(code_mode_host_duration) = response.code_mode_host_duration() {
             telemetry.record_code_mode_host_duration(code_mode_host_duration);
         }

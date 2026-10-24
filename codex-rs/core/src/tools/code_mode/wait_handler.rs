@@ -149,6 +149,23 @@ impl CodeModeWaitHandler {
                     telemetry.finish(/*success*/ false);
                     FunctionCallError::RespondToModel(error)
                 })?;
+                let wait_response = match wait_response {
+                    codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => {
+                        codex_code_mode::WaitOutcome::LiveCell(
+                            exec.session
+                                .services
+                                .code_mode_service
+                                .hold_for_host_calls(
+                                    response,
+                                    started_at.elapsed(),
+                                    Some(args.yield_time_ms),
+                                    step_context.preempt.clone(),
+                                )
+                                .await,
+                        )
+                    }
+                    outcome => outcome,
+                };
                 let mut cell_source = None;
                 if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
                     let runtime_cell_id = match response {
