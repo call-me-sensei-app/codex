@@ -1,0 +1,292 @@
+//! An exec cell whose yield timer fires while a dynamic (host) tool call is unanswered is held
+//! open until the answer, so the model gets the result in one exec output instead of a yield and
+//! `wait` requests. A cell that yields with no host call outstanding, or that asks to yield with
+//! `yield_control()`, still yields.
+
+use anyhow::Result;
+use codex_core::StartThreadOptions;
+use codex_core::TurnInputRequest;
+use codex_features::Feature;
+use codex_protocol::config_types::CollaborationMode;
+use codex_protocol::config_types::ModeKind;
+use codex_protocol::config_types::Settings;
+use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem;
+use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
+use codex_protocol::dynamic_tools::DynamicToolResponse;
+use codex_protocol::dynamic_tools::DynamicToolSpec;
+use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::ToolMode;
+use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::Op;
+use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::user_input::UserInput;
+use core_test_support::responses;
+use core_test_support::responses::ev_assistant_message;
+use core_test_support::responses::ev_completed;
+use core_test_support::responses::ev_custom_tool_call;
+use core_test_support::responses::ev_response_created;
+use core_test_support::responses::sse;
+use core_test_support::skip_if_no_network;
+use core_test_support::test_codex::TestCodex;
+use core_test_support::test_codex::test_codex;
+use core_test_support::test_codex::turn_permission_fields;
+use core_test_support::wait_for_event;
+use core_test_support::wait_for_event_match;
+use pretty_assertions::assert_eq;
+use std::time::Duration;
+
+/// How long the host takes to answer: many times the cell's 200 ms yield time.
+const ANSWER_DELAY: Duration = Duration::from_millis(1500);
+
+async fn code_mode_test_with_status_tool(server: &wiremock::MockServer) -> Result<TestCodex> {
+    let mut builder = test_codex()
+        .with_model_info_override("gpt-5.5", |model_info| {
+            model_info.tool_mode = Some(ToolMode::CodeMode);
+        })
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::CodeMode)
+                .expect("code mode should be enabled");
+        });
+    let base_test = builder.build_with_auto_env(server).await?;
+    let new_thread = base_test
+        .thread_manager
+        .start_thread(StartThreadOptions {
+            dynamic_tools: vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+                name: "workers_status".to_string(),
+                description: "Waits until a worker finishes, then reports.".to_string(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false,
+                }),
+                defer_loading: false,
+            })],
+            ..StartThreadOptions::new(base_test.config.clone())
+        })
+        .await?;
+    let mut test = base_test;
+    test.codex = new_thread.thread;
+    test.session_configured = new_thread.session_configured;
+    Ok(test)
+}
+
+async fn start_turn(test: &TestCodex) -> Result<String> {
+    let cwd = test.config.cwd.clone();
+    let (sandbox_policy, permission_profile) =
+        turn_permission_fields(PermissionProfile::Disabled, cwd.as_path());
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "wait for the workers".to_string(),
+                text_elements: Vec::new(),
+            }])
+            .with_thread_settings(ThreadSettingsOverrides {
+                environments: Some(codex_protocol::protocol::TurnEnvironmentRequests::new(
+                    cwd,
+                    Vec::new(),
+                )),
+                approval_policy: Some(AskForApproval::Never),
+                sandbox_policy: Some(sandbox_policy),
+                permission_profile,
+                collaboration_mode: Some(CollaborationMode {
+                    mode: ModeKind::Default,
+                    settings: Settings {
+                        model: test.session_configured.model.clone(),
+                        reasoning_effort: None,
+                        developer_instructions: None,
+                    },
+                }),
+                ..Default::default()
+            }),
+        )
+        .await?;
+    Ok(wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::TurnStarted(event) => Some(event.turn_id.clone()),
+        _ => None,
+    })
+    .await)
+}
+
+/// The text the model received as `call_id`'s output.
+fn exec_output(request: &responses::ResponsesRequest, call_id: &str) -> String {
+    request.custom_tool_call_output(call_id)["output"].to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_is_held_open_until_a_slow_dynamic_tool_answers() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let test = code_mode_test_with_status_tool(&server).await?;
+    responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_custom_tool_call(
+                "call-1",
+                "exec",
+                "// @exec: {\"yield_time_ms\": 200}\ntext(\"before\");\nconst status = await tools.workers_status({});\ntext(JSON.stringify(status));",
+            ),
+            ev_completed("resp-1"),
+        ]),
+    )
+    .await;
+    let after_exec = responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-2"),
+        ]),
+    )
+    .await;
+
+    let turn_id = start_turn(&test).await?;
+    let request = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::DynamicToolCallRequest(request) => Some(request.clone()),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(ANSWER_DELAY).await;
+    test.codex
+        .submit(Op::DynamicToolResponse {
+            id: request.call_id,
+            response: DynamicToolResponse {
+                content_items: vec![DynamicToolCallOutputContentItem::InputText {
+                    text: "worker 1 done".to_string(),
+                }],
+                success: true,
+            },
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| match event {
+        EventMsg::TurnComplete(event) => event.turn_id == turn_id,
+        _ => false,
+    })
+    .await;
+
+    // One model request after the exec: its output is the finished cell, not a yield.
+    let output = exec_output(&after_exec.single_request(), "call-1");
+    assert_eq!(
+        (
+            output.contains("Script completed"),
+            output.contains("Script running"),
+            output.contains("before"),
+            output.contains("worker 1 done"),
+        ),
+        (true, false, true, true),
+        "{output}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_without_a_pending_host_call_still_yields() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let test = code_mode_test_with_status_tool(&server).await?;
+    responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_custom_tool_call(
+                "call-1",
+                "exec",
+                "// @exec: {\"yield_time_ms\": 200}\ntext(\"working\");\nawait new Promise((resolve) => setTimeout(resolve, 3000));",
+            ),
+            ev_completed("resp-1"),
+        ]),
+    )
+    .await;
+    let after_exec = responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-2"),
+        ]),
+    )
+    .await;
+
+    let turn_id = start_turn(&test).await?;
+    wait_for_event(&test.codex, |event| match event {
+        EventMsg::TurnComplete(event) => event.turn_id == turn_id,
+        _ => false,
+    })
+    .await;
+
+    let output = exec_output(&after_exec.single_request(), "call-1");
+    assert_eq!(
+        (output.contains("Script running"), output.contains("working")),
+        (true, true),
+        "{output}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_that_asks_to_yield_is_not_held_for_a_pending_host_call() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let test = code_mode_test_with_status_tool(&server).await?;
+    responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_custom_tool_call(
+                "call-1",
+                "exec",
+                "// @exec: {\"yield_time_ms\": 10000}\nconst status = tools.workers_status({});\ntext(\"started\");\nyield_control();\ntext(JSON.stringify(await status));",
+            ),
+            ev_completed("resp-1"),
+        ]),
+    )
+    .await;
+    let after_exec = responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_assistant_message("msg-1", "started it"),
+            ev_completed("resp-2"),
+        ]),
+    )
+    .await;
+
+    let turn_id = start_turn(&test).await?;
+    let request = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::DynamicToolCallRequest(request) => Some(request.clone()),
+        _ => None,
+    })
+    .await;
+    // The model gets the yield while the host call is still unanswered.
+    let output = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(request) = after_exec.requests().into_iter().next() {
+                break exec_output(&request, "call-1");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    assert_eq!(
+        (output.contains("Script running"), output.contains("started")),
+        (true, true),
+        "{output}"
+    );
+    test.codex
+        .submit(Op::DynamicToolResponse {
+            id: request.call_id,
+            response: DynamicToolResponse {
+                content_items: vec![DynamicToolCallOutputContentItem::InputText {
+                    text: "worker 1 done".to_string(),
+                }],
+                success: true,
+            },
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| match event {
+        EventMsg::TurnComplete(event) => event.turn_id == turn_id,
+        _ => false,
+    })
+    .await;
+    Ok(())
+}
