@@ -1,7 +1,7 @@
 //! `cacheAffinityKey` (Angelo fork): app-server plumbing onto core's `PromptCacheKey`. A
-//! client-supplied key is sent as the Responses `prompt_cache_key` of a thread's model requests
-//! while the thread keeps its own identity; it is not persisted, so a cold resume applies the key
-//! it is given.
+//! client-supplied key is sent as the Responses `prompt_cache_key` and `session-id` header of a
+//! thread's model requests while the thread keeps its own identity; it is not persisted, so a cold
+//! resume applies the key it is given.
 
 use anyhow::Result;
 use app_test_support::DEFAULT_CLIENT_NAME;
@@ -109,7 +109,7 @@ fn routing(request: &responses::ResponsesRequest) -> (String, String, String, St
 fn expected(cache_key: &str, thread_id: &str) -> (String, String, String, String) {
     (
         cache_key.to_string(),
-        thread_id.to_string(),
+        cache_key.to_string(),
         thread_id.to_string(),
         thread_id.to_string(),
     )
