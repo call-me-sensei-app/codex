@@ -254,6 +254,15 @@ impl RequestRouteTelemetry {
     }
 }
 
+/// MEASUREMENT PROBE ONLY (never shipped): `ANGELO_PROBE_SESSION_ID_FROM_CACHE_KEY=1` also sends a
+/// custom prompt-cache key as the `session-id` header, so one binary can compare both routings.
+fn probe_session_id_from_cache_key() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("ANGELO_PROBE_SESSION_ID_FROM_CACHE_KEY").is_ok_and(|value| value == "1")
+    })
+}
+
 /// A session-scoped client for model-provider API calls.
 ///
 /// This holds configuration and state that should be shared across turns within a Codex session
@@ -682,6 +691,10 @@ impl ModelClient {
     fn responses_session_id(&self, metadata: &CodexResponsesMetadata) -> String {
         if self.state.session_source.is_non_root_agent() {
             metadata.session_id.clone()
+        } else if let PromptCacheKey::Custom(key) = &self.prompt_cache_key_policy
+            && probe_session_id_from_cache_key()
+        {
+            key.clone()
         } else {
             self.session_derived_cache_key(metadata)
         }
