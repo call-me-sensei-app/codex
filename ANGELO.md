@@ -1,6 +1,6 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.163.0`) is a minimal fork of
+This branch (`angelo/rust-v0.163.0-hold`) is a minimal fork of
 [openai/codex](https://github.com/openai/codex) at tag `rust-v0.163.0`, the
 latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
 build of it and drives `codex app-server` over stdio. Angelo ships on the
@@ -8,7 +8,7 @@ latest stable release: each new one gets a branch `angelo/<tag>` with these
 patches carried over. The previous base, `rust-v0.162.0-alpha.17.2`, is on
 `angelo/cache-affinity-key`.
 
-The fork carries three patches and will be retired as soon as upstream Codex
+The fork carries four patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -103,6 +103,34 @@ OpenAI's signed host unchanged, so the position is found on this side:
 Upstream has no equivalent; the position could come from the host itself once
 it reports V8's message location.
 
+## The patch: an exec cell waiting on a host tool stays open
+
+In code mode the host yields a still-running cell after its `yield_time_ms`,
+and the model then polls it with `wait`. A dynamic tool is answered by the
+app-server client, sometimes after a long wait of its own (Angelo's
+parallel-edit status call waits until a worker finishes). A yield while such an
+answer is outstanding gives the model nothing new and costs it `wait` requests:
+in one measured Angelo parallel-edit run, two of them (6.1 s, about 79k input
+tokens); in a direct check, a 45 s host tool cost 4 to 7 model requests instead
+of 2.
+
+* Core counts each cell's unanswered dynamic tool calls (a guard in the
+  nested-call delegate, `host_call_hold.rs`).
+* When exec or wait gets a timer yield for a cell with one pending, core waits
+  on the cell again instead of returning. It returns when the cell finishes, a
+  wait brings new output, the cell yields with no host call pending, the step is
+  preempted, a wait fails or the cell is missing, or after 10 minutes (core puts
+  no timeout on a dynamic tool call). Every wait's output comes back in that one
+  result.
+* Never held: a yield the script asks for (`yield_control()`, which returns well
+  before the yield time), a step steering cannot preempt (no instant-interrupt
+  token), built-in tools (shell, MCP, web search) and cells with no host call
+  pending. Each wait while holding lasts at least 1 s, so a zero yield time does
+  not poll in a loop.
+* The code-mode host is unchanged.
+
+Upstream has no equivalent.
+
 
 ## Tests
 
@@ -131,6 +159,15 @@ it reports V8's message location.
 * `codex-rs/core/src/tools/code_mode/cell_sources_tests.rs`: the annotated error
   text, the pragma offset and the bounded per-cell store.
 
+* `codex-rs/core/src/tools/code_mode/host_call_hold_tests.rs`: which tools are
+  host tools, the pending count, holding, release on an answer, on new output,
+  on an early (script-asked) yield, without a preempt token, on preemption, at
+  the ceiling and on failed waits, the 1 s floor, and merging.
+* `codex-rs/core/tests/suite/code_mode_host_call_hold.rs` (the real code-mode
+  host): a dynamic tool answering after 1.5 s against a 200 ms yield returns one
+  finished exec output; a cell with no host call pending still yields; a cell
+  calling `yield_control()` with a host call pending yields at once.
+
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
 
 ## Building
@@ -156,5 +193,7 @@ works unchanged; building it here also needs the prebuilt V8 archive that the
 
 When upstream ships equivalents, Angelo switches back to the upstream Codex
 CLI and this branch is no longer maintained. Until then, check each new
-release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`
-and the `responses_request_compression` function in `codex-rs/core/src/client.rs`.
+release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`,
+the `responses_request_compression` function in `codex-rs/core/src/client.rs`, and
+whether a yield in `codex-rs/core/src/tools/code_mode/` still reaches the model
+while a dynamic tool call is unanswered.
