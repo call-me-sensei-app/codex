@@ -150,6 +150,8 @@ mod sleep;
 mod sqlite_recovery;
 mod thread_archive;
 mod thread_attachments;
+#[path = "thread_cache_affinity_key_tests.rs"]
+mod thread_cache_affinity_key;
 mod thread_delete;
 mod thread_environments;
 mod thread_fork;
