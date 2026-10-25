@@ -101,26 +101,59 @@ async fn hold(
 }
 
 #[test]
-fn dynamic_functions_and_namespaced_tools_are_host_tools() {
+fn only_listed_dynamic_tools_hold_their_cell() {
     let tools = vec![
         DynamicToolSpec::Function(function("workers_status")),
+        DynamicToolSpec::Function(function("move_object")),
+        DynamicToolSpec::Function(function("render-preview")),
         DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
             name: "scene".to_string(),
             description: String::new(),
             tools: vec![DynamicToolNamespaceTool::Function(function("render"))],
         }),
+        DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
+            name: "jobs_".to_string(),
+            description: String::new(),
+            tools: vec![DynamicToolNamespaceTool::Function(function("wait"))],
+        }),
+        // A namespace a client defers tools into: listed by the tool's own name.
+        DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
+            name: "more".to_string(),
+            description: String::new(),
+            tools: vec![
+                DynamicToolNamespaceTool::Function(function("job_status")),
+                DynamicToolNamespaceTool::Function(function("move_light")),
+            ],
+        }),
+    ];
+    // Code-mode names: `scene__render` (namespace joined with `__`), `jobs_wait` (a namespace that
+    // ends in `_` is joined directly), `render_preview` (the identifier the model calls).
+    let held = vec![
+        "workers_status".to_string(),
+        "scene__render".to_string(),
+        "jobs_wait".to_string(),
+        "render_preview".to_string(),
+        "job_status".to_string(),
+        "shell".to_string(),
     ];
     let cases = [
         (ToolName::plain("workers_status"), true),
         (ToolName::namespaced("functions", "workers_status"), true),
         (ToolName::namespaced("scene", "render"), true),
+        (ToolName::namespaced("jobs_", "wait"), true),
+        (ToolName::plain("render-preview"), true),
+        (ToolName::namespaced("more", "job_status"), true),
+        // A dynamic tool the client did not list, and listed names that are not dynamic tools.
+        (ToolName::plain("move_object"), false),
         (ToolName::plain("render"), false),
         (ToolName::namespaced("scene", "workers_status"), false),
+        (ToolName::namespaced("more", "move_light"), false),
         (ToolName::plain("shell"), false),
     ];
     for (tool_name, expected) in cases {
-        assert_eq!(is_host_tool(&tools, &tool_name), expected, "{tool_name}");
+        assert_eq!(is_held_host_tool(&tools, &held, &tool_name), expected, "{tool_name}");
     }
+    assert!(!is_held_host_tool(&tools, &[], &ToolName::plain("workers_status")));
 }
 
 #[test]

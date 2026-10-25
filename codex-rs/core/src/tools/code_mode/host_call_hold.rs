@@ -1,9 +1,11 @@
 //! Holds a yielded exec cell open while one of its host tool calls is unanswered.
 //!
-//! A host (dynamic) tool is answered by the app-server client, often after a long wait of its
-//! own. When the code-mode host's yield timer fires while a cell is still waiting for such an
-//! answer, the yield gives the model nothing new and costs it a `wait` request, so core keeps
-//! waiting on the cell instead. It returns once the cell finishes, a wait brings new output, the
+//! A dynamic tool the client marks as a wait (`code_mode_hold_dynamic_tools` in the config) is
+//! answered by the app-server client after a wait of its own: a background job, a person. When
+//! the code-mode host's yield timer fires while a cell is still waiting for such an answer, the
+//! yield gives the model nothing new and costs it a `wait` request, so core keeps waiting on the
+//! cell instead. Other dynamic tools yield as before, so the model keeps its chance to start
+//! other work while they run. It returns once the cell finishes, a wait brings new output, the
 //! cell yields with no host call outstanding, the step is preempted, a wait fails, or
 //! `HOLD_CEILING` passes; output from every wait is returned together. A yield the script asked
 //! for (`yield_control()`, which returns before the timer) is never held, and nothing is held in a
@@ -26,8 +28,10 @@ use tokio_util::sync::CancellationToken;
 
 /// Longest a yielded cell is held for its unanswered host tool calls; past it (checked before each
 /// wait, so by up to one wait period more) the yield reaches the model as before. Core puts no
-/// timeout on a dynamic tool call, so this is the backstop for a client that never answers.
-pub(super) const HOLD_CEILING: Duration = Duration::from_secs(600);
+/// timeout on a dynamic tool call, so this is the backstop for a client that never answers. It sits
+/// above the longest waits a listed tool is expected to hold a call for (up to half an hour), so
+/// such a wait never costs a poll; a steer or an interrupt still ends a hold at once.
+pub(super) const HOLD_CEILING: Duration = Duration::from_secs(35 * 60);
 
 /// Shortest period of each wait while holding, so a cell asking to yield at once is not polled in
 /// a loop.
@@ -80,12 +84,28 @@ impl Drop for PendingHostCall {
     }
 }
 
-/// Whether `tool_name` is one of the turn's dynamic tools, which the app-server client answers.
-pub(super) fn is_host_tool(dynamic_tools: &[DynamicToolSpec], tool_name: &ToolName) -> bool {
+/// Whether a call to `tool_name` holds its cell: one of the turn's dynamic tools (which the
+/// app-server client answers) that the client listed in `held` by the name it declared the tool
+/// with (`render`, in whatever namespace, deferred or not), by the name code mode gives it
+/// (`scene__render`), or by the identifier the model calls (`tools.render_preview` for a tool
+/// named `render-preview`).
+pub(super) fn is_held_host_tool(
+    dynamic_tools: &[DynamicToolSpec],
+    held: &[String],
+    tool_name: &ToolName,
+) -> bool {
     let tool_name = tool_name.clone().with_default_namespace();
+    let named = codex_tools::code_mode_name_for_tool_name(&tool_name);
+    let called = codex_code_mode::normalize_code_mode_identifier(&named);
+    held.iter()
+        .any(|name| *name == tool_name.name || *name == named || *name == called)
+        && is_dynamic_tool(dynamic_tools, &tool_name)
+}
+
+fn is_dynamic_tool(dynamic_tools: &[DynamicToolSpec], tool_name: &ToolName) -> bool {
     dynamic_tools.iter().any(|spec| match spec {
         DynamicToolSpec::Function(function) => {
-            ToolName::new(None, function.name.clone()).with_default_namespace() == tool_name
+            ToolName::new(None, function.name.clone()).with_default_namespace() == *tool_name
         }
         DynamicToolSpec::Namespace(namespace) => {
             tool_name.namespace.as_deref() == Some(namespace.name.as_str())

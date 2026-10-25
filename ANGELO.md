@@ -106,21 +106,30 @@ it reports V8's message location.
 ## The patch: an exec cell waiting on a host tool stays open
 
 In code mode the host yields a still-running cell after its `yield_time_ms`,
-and the model then polls it with `wait`. A dynamic tool is answered by the
-app-server client, sometimes after a long wait of its own (Angelo's
-parallel-edit status call waits until a worker finishes). A yield while such an
-answer is outstanding gives the model nothing new and costs it `wait` requests:
+and the model then polls it with `wait`. Some dynamic tools are answered by the
+app-server client only after a wait of their own (Angelo's parallel-edit status
+call waits until a worker finishes; others wait for a job or a person). A yield
+while such an answer is outstanding gives the model nothing new and costs it
+`wait` requests:
 in one measured Angelo parallel-edit run, two of them (6.1 s, about 79k input
 tokens); in a direct check, a 45 s host tool cost 4 to 7 model requests instead
 of 2.
 
-* Core counts each cell's unanswered dynamic tool calls (a guard in the
-  nested-call delegate, `host_call_hold.rs`).
+* The client lists those tools in the config, by the name it declared each
+  tool with (in whatever namespace, deferred or not), by the name code mode
+  gives it (`scene__render`), or by the identifier the model calls:
+  `code_mode_hold_dynamic_tools = ["angelo_workers_status"]` (top level,
+  so a Codex without this patch ignores it; `-c` works too). Empty by default:
+  nothing changes unless a client lists a tool. Other dynamic tools keep
+  yielding, so the model keeps its chance to start other work while they run.
+* Core counts each cell's unanswered calls to listed dynamic tools (a guard in
+  the nested-call delegate, `host_call_hold.rs`).
 * When exec or wait gets a timer yield for a cell with one pending, core waits
   on the cell again instead of returning. It returns when the cell finishes, a
   wait brings new output, the cell yields with no host call pending, the step is
-  preempted, a wait fails or the cell is missing, or after 10 minutes (core puts
-  no timeout on a dynamic tool call). Every wait's output comes back in that one
+  preempted, a wait fails or the cell is missing, or after 35 minutes (core puts
+  no timeout on a dynamic tool call; this sits above the longest wait a client is
+  expected to hold a call for). Every wait's output comes back in that one
   result.
 * Never held: a yield the script asks for (`yield_control()`, which returns well
   before the yield time), a step steering cannot preempt (no instant-interrupt
@@ -159,14 +168,18 @@ Upstream has no equivalent.
 * `codex-rs/core/src/tools/code_mode/cell_sources_tests.rs`: the annotated error
   text, the pragma offset and the bounded per-cell store.
 
-* `codex-rs/core/src/tools/code_mode/host_call_hold_tests.rs`: which tools are
-  host tools, the pending count, holding, release on an answer, on new output,
+* `codex-rs/core/src/tools/code_mode/host_call_hold_tests.rs`: which tools hold
+  (only listed dynamic tools), the pending count, holding, release on an answer, on new output,
   on an early (script-asked) yield, without a preempt token, on preemption, at
   the ceiling and on failed waits, the 1 s floor, and merging.
 * `codex-rs/core/tests/suite/code_mode_host_call_hold.rs` (the real code-mode
   host): a dynamic tool answering after 1.5 s against a 200 ms yield returns one
-  finished exec output; a cell with no host call pending still yields; a cell
-  calling `yield_control()` with a host call pending yields at once.
+  finished exec output, also for a namespaced tool listed by its own name; an
+  unlisted slow dynamic tool, and no list at all, still
+  yield; a cell with no host call pending still yields; a cell calling
+  `yield_control()` with a host call pending yields at once; a steer releases a
+  held exec at once and an interrupt ends it. `config_tests.rs`
+  (`load_config_resolves_code_mode_hold_dynamic_tools`): the key read from TOML.
 
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
 
