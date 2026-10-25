@@ -23,7 +23,7 @@ use tracing::Instrument;
 
 use super::PUBLIC_TOOL_NAME;
 use super::host_call_hold::PendingHostCalls;
-use super::host_call_hold::is_host_tool;
+use super::host_call_hold::is_held_host_tool;
 use super::submit_nested_tool;
 use super::telemetry::DispatchInterruption;
 use super::telemetry::NestedToolDispatchTrace;
@@ -337,8 +337,9 @@ impl CodeModeSessionDelegate for CodeModeCellDelegate {
             let mut dispatch_trace =
                 Box::new(NestedToolDispatchTrace::new(self.broker.thread_id, call_id));
             // Pending until this call is answered or dropped: a yield meanwhile holds the cell.
-            let _pending_host_call = is_host_tool(
+            let _pending_host_call = is_held_host_tool(
                 &self.step_context.turn.dynamic_tools,
+                &self.step_context.turn.config.code_mode.hold_dynamic_tools,
                 &invocation.tool_name,
             )
             .then(|| self.broker.pending_host_calls.start(&invocation.cell_id));
