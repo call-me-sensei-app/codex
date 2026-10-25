@@ -7439,6 +7439,13 @@
       ],
       "description": "Cloud-owned feature settings."
     },
+    "code_mode_hold_dynamic_tools": {
+      "description": "Dynamic tools, by the exact name the model calls them, whose calls wait for something on the client's side (a background job, a person). While such a call is unanswered, a code-mode cell is kept open past its yield time instead of yielding to the model.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "compact_prompt": {
       "description": "Compact prompt used for history compaction.",
       "type": "string"
