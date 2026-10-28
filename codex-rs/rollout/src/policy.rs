@@ -130,7 +130,10 @@ fn persisted_event_msg(
 ) -> Option<Cow<'_, EventMsg>> {
     match ev {
         EventMsg::ItemCompleted(event) => persisted_item_completed_event(ev, event, history_mode),
+        // StreamRetryScheduled (sent only with `report_stream_retries`) records the waits before
+        // re-sent model requests, which the rollout otherwise does not show.
         EventMsg::TokenCount(_)
+        | EventMsg::StreamRetryScheduled(_)
         | EventMsg::ThreadGoalUpdated(_)
         | EventMsg::ThreadRolledBack(_)
         | EventMsg::TurnAborted(_)

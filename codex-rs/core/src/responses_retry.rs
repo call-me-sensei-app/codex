@@ -16,6 +16,8 @@ use codex_http_client::RetryAfter;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::StreamRetryRequest;
+use codex_protocol::protocol::StreamRetryScheduledEvent;
 use codex_protocol::protocol::WarningEvent;
 use tokio::time::Instant;
 use tracing::warn;
@@ -89,6 +91,8 @@ pub(crate) async fn handle_response_stream_error(
         return Err(err);
     };
     let retry_after = err.retry_after();
+    // Read before `err` is handed to the upstream notification; used only when reporting retries.
+    let http_status_code = err.http_status_code_value();
 
     if turn_context
         .config
@@ -110,7 +114,19 @@ pub(crate) async fn handle_response_stream_error(
             .await;
         retry_state.connection_retries = retry_state.connection_retries.saturating_add(1);
         codex_client::record_retry!(retry_state.connection_retries, retry_delay, operation);
-        tokio::time::sleep(retry_delay).await;
+        // `sleep(d)` is `sleep_until(now + d)`; the deadline is taken first so that reporting the
+        // retry does not lengthen the wait.
+        let retry_at = Instant::now() + retry_delay;
+        report_scheduled_retry(sess, turn_context, || StreamRetryScheduledEvent {
+            attempt: retry_state.connection_retries,
+            max_attempts: None,
+            delay_ms: duration_ms(retry_delay),
+            server_advised: false,
+            http_status_code,
+            request: request.into(),
+        })
+        .await;
+        tokio::time::sleep_until(retry_at).await;
         retry_state.connection_retry_delay = retry_delay
             .saturating_mul(2)
             .min(MAX_CONNECTION_RETRY_DELAY);
@@ -125,7 +141,17 @@ pub(crate) async fn handle_response_stream_error(
     {
         // Changing transport must not bypass the server's retry deadline.
         if let Some(retry_after) = retry_after {
-            tokio::time::sleep_until(retry_after.deadline()).await;
+            let retry_at = retry_after.deadline();
+            report_scheduled_retry(sess, turn_context, || StreamRetryScheduledEvent {
+                attempt: retry_count,
+                max_attempts: Some(max_retries),
+                delay_ms: duration_ms(retry_at.saturating_duration_since(Instant::now())),
+                server_advised: true,
+                http_status_code,
+                request: request.into(),
+            })
+            .await;
+            tokio::time::sleep_until(retry_at).await;
         }
         sess.send_event(
             turn_context,
@@ -162,6 +188,15 @@ pub(crate) async fn handle_response_stream_error(
         let retry_at = retry_after.map(RetryAfter::deadline).unwrap_or(now + delay);
         let delay = retry_at.saturating_duration_since(now);
         codex_client::record_retry!(retry_count, delay, operation);
+        report_scheduled_retry(sess, turn_context, || StreamRetryScheduledEvent {
+            attempt: retry_count,
+            max_attempts: Some(max_retries),
+            delay_ms: duration_ms(delay),
+            server_advised: retry_after.is_some(),
+            http_status_code,
+            request: request.into(),
+        })
+        .await;
         tokio::time::sleep_until(retry_at).await;
         return Ok(());
     }
@@ -173,6 +208,33 @@ pub(crate) async fn handle_response_stream_error(
             retry_at: retry_after.map(RetryAfter::deadline),
         });
     Err(err)
+}
+
+impl From<ResponsesStreamRequest> for StreamRetryRequest {
+    fn from(request: ResponsesStreamRequest) -> Self {
+        match request {
+            ResponsesStreamRequest::Sampling => Self::Sampling,
+            ResponsesStreamRequest::RemoteCompactionV2 => Self::RemoteCompaction,
+        }
+    }
+}
+
+/// Tells the client a retry is scheduled, before the wait, when the config asks for it
+/// (`report_stream_retries`); otherwise does nothing, not even building the event. Callers fix
+/// the wait's deadline before this, so reporting never lengthens the wait.
+async fn report_scheduled_retry(
+    sess: &Session,
+    turn_context: &TurnContext,
+    event: impl FnOnce() -> StreamRetryScheduledEvent,
+) {
+    if turn_context.config.report_stream_retries {
+        sess.send_event(turn_context, EventMsg::StreamRetryScheduled(event()))
+            .await;
+    }
+}
+
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn log_retry(

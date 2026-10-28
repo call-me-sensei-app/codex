@@ -2251,6 +2251,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         | EventMsg::GuardianAssessment(_)
         | EventMsg::DeprecationNotice(_)
         | EventMsg::StreamError(_)
+        | EventMsg::StreamRetryScheduled(_)
         | EventMsg::TurnDiff(_)
         | EventMsg::RealtimeConversationListVoicesResponse(_)
         | EventMsg::PlanUpdate(_)

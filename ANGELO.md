@@ -1,6 +1,6 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.163.0-hold`) is a minimal fork of
+This branch (`angelo/rust-v0.163.0-retry-notice`, on `angelo/rust-v0.163.0-hold`) is a minimal fork of
 [openai/codex](https://github.com/openai/codex) at tag `rust-v0.163.0`, the
 latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
 build of it and drives `codex app-server` over stdio. Angelo ships on the
@@ -8,7 +8,7 @@ latest stable release: each new one gets a branch `angelo/<tag>` with these
 patches carried over. The previous base, `rust-v0.162.0-alpha.17.2`, is on
 `angelo/cache-affinity-key`.
 
-The fork carries four patches and will be retired as soon as upstream Codex
+The fork carries five patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -141,6 +141,51 @@ of 2.
 Upstream has no equivalent.
 
 
+## The patch: retries reported before Codex waits
+
+When a model request fails with a retryable error, Codex waits and sends it
+again. A 429 waits for the server's `Retry-After`; on 2026-10-28 Angelo saw
+waits of 152 to 548 s. The client learns little of it: the app-server's `error`
+notification (`willRetry: true`) carries no delay, and in release builds it is
+not sent at all for the first retry while WebSockets are on
+(`report_error` in `core/src/responses_retry.rs`). The agent looked frozen for
+minutes.
+
+* The client opts in with `report_stream_retries = true` (top level, so a Codex
+  without this patch ignores it; `-c` works too). Off by default: nothing is
+  sent, and the retry policy, timing and the upstream `error` notification are
+  unchanged either way.
+* Every time `handle_response_stream_error` is about to wait and re-send a
+  Responses request (sampling or remote compaction), core emits
+  `EventMsg::StreamRetryScheduled` before the wait: the bounded retries (every
+  attempt, including the first), the unbounded connection retries
+  (`max_attempts: None`) and the WebSocket-to-HTTPS fallback when it waits for
+  a server deadline (`attempt` is then `max_attempts + 1`: the fallback follows
+  the exhausted budget and starts a fresh one). The wait's deadline is fixed
+  before the event is sent, so reporting never lengthens it.
+* Fields are facts about the scheduled retry: `attempt`, `max_attempts`,
+  `delay_ms` (the wait, from the clock sample the deadline uses),
+  `server_advised` (`Retry-After` or an equivalent set the delay),
+  `http_status_code` (when the failure had one) and `request`
+  (`sampling` | `remote_compaction`). Nothing is specific to a status, a
+  transport or a provider.
+* The app-server sends it as the experimental v2 notification
+  `turn/retryScheduled`
+  `{threadId, turnId, attempt, maxAttempts, delayMs, serverAdvised, httpStatusCode, request}`
+  (`maxAttempts` and `httpStatusCode` may be null), only to a client with
+  `experimentalApi`; `optOutNotificationMethods` applies.
+* It is written to the rollout as an `event_msg` (`stream_retry_scheduled`), so
+  waits can be found afterwards; thread history, resume and metadata ignore it.
+  A Codex without the patch skips such a line when it reads the rollout, as it
+  skips any line it cannot parse.
+* Not covered: the HTTP layer's own retries inside one request
+  (`codex-client` `run_with_retry`, for 5xx and transport errors, up to
+  `request_max_retries`), which happen below the stream loop. 429s never retry
+  there (`retry_429: false`).
+
+Upstream has no equivalent (checked at `rust-v0.163.0` and `rust-v0.164.0`).
+
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -181,6 +226,19 @@ Upstream has no equivalent.
   held exec at once and an interrupt ends it. `config_tests.rs`
   (`load_config_resolves_code_mode_hold_dynamic_tools`): the key read from TOML.
 
+* `codex-rs/core/src/responses_retry_tests.rs`: on virtual time, the first
+  server-advised retry reported before the wait with the server's delay and the
+  wait unchanged, local backoff reported as such (remote compaction), the
+  WebSocket-to-HTTPS fallback wait, and nothing reported when off.
+* `codex-rs/core/tests/suite/stream_retry_scheduled.rs` (mock Responses
+  server): a 429 with `Retry-After: 1` reported once as attempt 1 before the
+  retry is sent, written to the rollout, and the turn completes; a 502 reported
+  with local backoff; off, no report and otherwise the same events.
+  `config_tests.rs` (`load_config_resolves_report_stream_retries`) reads the
+  key, and `event_mapping.rs`
+  (`stream_retry_scheduled_maps_to_an_experimental_notification`) pins the
+  notification JSON and its experimental gate.
+
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
 
 ## Building
@@ -207,6 +265,7 @@ works unchanged; building it here also needs the prebuilt V8 archive that the
 When upstream ships equivalents, Angelo switches back to the upstream Codex
 CLI and this branch is no longer maintained. Until then, check each new
 release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`,
-the `responses_request_compression` function in `codex-rs/core/src/client.rs`, and
+the `responses_request_compression` function in `codex-rs/core/src/client.rs`,
 whether a yield in `codex-rs/core/src/tools/code_mode/` still reaches the model
-while a dynamic tool call is unanswered.
+while a dynamic tool call is unanswered, and whether an app-server notification
+carries a scheduled retry's delay.

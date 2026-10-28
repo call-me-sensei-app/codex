@@ -1119,6 +1119,10 @@ pub struct Config {
     /// Configuration for the experimental code-mode tool surface.
     pub code_mode: CodeModeConfig,
 
+    /// Report each retry scheduled for a Responses request before waiting
+    /// (`StreamRetryScheduled`). Off by default.
+    pub report_stream_retries: bool,
+
     /// Maximum poll window for background terminal output (`write_stdin`), in milliseconds.
     /// Default: `300000` (5 minutes).
     pub background_terminal_max_timeout: u64,
@@ -4600,6 +4604,7 @@ impl Config {
             update_plan_enabled,
             tool_registry,
             code_mode,
+            report_stream_retries: cfg.report_stream_retries.unwrap_or_default(),
             background_terminal_max_timeout,
             thread_unload_delay,
             ghost_snapshot,

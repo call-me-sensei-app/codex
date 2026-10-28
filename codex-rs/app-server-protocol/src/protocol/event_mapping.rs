@@ -18,8 +18,11 @@ use crate::protocol::v2::ReasoningSummaryTextDeltaNotification;
 use crate::protocol::v2::ReasoningTextDeltaNotification;
 use crate::protocol::v2::TerminalInteractionNotification;
 use crate::protocol::v2::ThreadItem;
+use crate::protocol::v2::TurnRetryRequest;
+use crate::protocol::v2::TurnRetryScheduledNotification;
 use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem as CoreDynamicToolCallOutputContentItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::StreamRetryRequest;
 use std::collections::HashMap;
 
 /// Build the v2 app-server notification that directly corresponds to a single core event.
@@ -427,6 +430,21 @@ pub fn item_event_to_server_notification(
                 changes: convert_patch_changes(&event.changes),
             })
         }
+        EventMsg::StreamRetryScheduled(event) => {
+            ServerNotification::TurnRetryScheduled(TurnRetryScheduledNotification {
+                thread_id,
+                turn_id,
+                attempt: event.attempt,
+                max_attempts: event.max_attempts,
+                delay_ms: event.delay_ms,
+                server_advised: event.server_advised,
+                http_status_code: event.http_status_code,
+                request: match event.request {
+                    StreamRetryRequest::Sampling => TurnRetryRequest::Sampling,
+                    StreamRetryRequest::RemoteCompaction => TurnRetryRequest::RemoteCompaction,
+                },
+            })
+        }
         EventMsg::ExecCommandBegin(exec_command_begin_event) => {
             ServerNotification::ItemStarted(ItemStartedNotification {
                 thread_id,
@@ -612,5 +630,69 @@ mod tests {
                 delta: "hello".to_string(),
             },
         );
+    }
+
+    #[test]
+    fn stream_retry_scheduled_maps_to_an_experimental_notification() {
+        use crate::experimental_api::ExperimentalApi;
+        use codex_protocol::protocol::StreamRetryScheduledEvent;
+
+        let cases = [
+            (
+                StreamRetryScheduledEvent {
+                    attempt: 1,
+                    max_attempts: Some(5),
+                    delay_ms: 152_000,
+                    server_advised: true,
+                    http_status_code: Some(429),
+                    request: StreamRetryRequest::Sampling,
+                },
+                serde_json::json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "attempt": 1,
+                    "maxAttempts": 5,
+                    "delayMs": 152_000,
+                    "serverAdvised": true,
+                    "httpStatusCode": 429,
+                    "request": "sampling",
+                }),
+            ),
+            (
+                StreamRetryScheduledEvent {
+                    attempt: 3,
+                    max_attempts: None,
+                    delay_ms: 20_000,
+                    server_advised: false,
+                    http_status_code: None,
+                    request: StreamRetryRequest::RemoteCompaction,
+                },
+                serde_json::json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "attempt": 3,
+                    "maxAttempts": null,
+                    "delayMs": 20_000,
+                    "serverAdvised": false,
+                    "httpStatusCode": null,
+                    "request": "remote_compaction",
+                }),
+            ),
+        ];
+        for (event, params) in cases {
+            let notification = item_event_to_server_notification(
+                EventMsg::StreamRetryScheduled(event),
+                "thread-1",
+                "turn-1",
+            );
+            assert_eq!(
+                notification.experimental_reason(),
+                Some("turn/retryScheduled")
+            );
+            assert_eq!(
+                serde_json::to_value(&notification).expect("notification serializes"),
+                serde_json::json!({"method": "turn/retryScheduled", "params": params})
+            );
+        }
     }
 }

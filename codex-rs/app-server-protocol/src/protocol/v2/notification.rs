@@ -68,6 +68,47 @@ pub struct ErrorNotification {
     pub turn_id: String,
 }
 
+/// The Responses request a scheduled retry re-sends.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case", export_to = "v2/")]
+pub enum TurnRetryRequest {
+    /// The turn's sampling request.
+    Sampling,
+    /// A remote compaction request.
+    RemoteCompaction,
+}
+
+/// EXPERIMENTAL - Codex is about to wait `delayMs` and then re-send a model request that failed.
+/// Sent before the wait, for every retry Codex schedules (including the first, which the `error`
+/// notification with `willRetry: true` does not always report), only when the thread's config
+/// has `report_stream_retries = true`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct TurnRetryScheduledNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    /// Which retry this is, counted from 1 within its budget. The WebSocket-to-HTTPS fallback
+    /// retry, which follows an exhausted budget and starts a fresh one, is `maxAttempts + 1`.
+    #[ts(type = "number")]
+    pub attempt: u64,
+    /// The retry budget `attempt` counts against; null for retries without a limit (lost
+    /// connections retried until the network returns).
+    #[ts(type = "number | null")]
+    pub max_attempts: Option<u64>,
+    /// How long Codex waits before re-sending the request, in milliseconds.
+    #[ts(type = "number")]
+    pub delay_ms: u64,
+    /// Whether the delay is the server's advice (`Retry-After` or an equivalent) rather than
+    /// Codex's own backoff.
+    pub server_advised: bool,
+    /// The HTTP status of the failure, when it had one.
+    pub http_status_code: Option<u16>,
+    /// The request that will be re-sent.
+    pub request: TurnRetryRequest,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]

@@ -5,8 +5,16 @@ use super::log_retry;
 use crate::realtime_history::RealtimeHistoryState;
 use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
+use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
 use codex_http_client::RetryAfter;
+use codex_login::CodexAuth;
 use codex_protocol::error::CodexErr;
+use codex_protocol::error::RetryLimitReachedError;
+use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::StreamRetryRequest;
+use codex_protocol::protocol::StreamRetryScheduledEvent;
+use http::StatusCode;
+use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -97,4 +105,200 @@ async fn stream_retry_preserves_deadline_across_delayed_notification() {
         (advice.deadline()..=advice.deadline() + Duration::from_millis(1)).contains(&resumed_at),
         "retry resumed at {resumed_at:?}, expected {advice:?}"
     );
+}
+
+/// The retry `handle_response_stream_error` is about to wait for, as reported to the client.
+async fn scheduled_retry_events(
+    report: bool,
+    supports_websockets: bool,
+    retries: u64,
+    max_retries: u64,
+    err: fn() -> CodexErr,
+    request: ResponsesStreamRequest,
+) -> (Vec<EventMsg>, Duration) {
+    let (session, turn_context, rx) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        move |config| {
+            config.report_stream_retries = report;
+            config.model_provider.supports_websockets = supports_websockets;
+        },
+    )
+    .await;
+    let step_context = StepContext::for_test(turn_context);
+    let mut client_session = session.services.model_client.new_session();
+    let mut retry_state = ResponsesStreamRetryState {
+        retries,
+        ..Default::default()
+    };
+    // Virtual time from here: waits finish at once and are measured exactly. The error's server
+    // deadline is taken on the same clock.
+    tokio::time::pause();
+    let started = Instant::now();
+    handle_response_stream_error(
+        &mut retry_state,
+        max_retries,
+        err(),
+        &mut client_session,
+        &session,
+        &step_context,
+        request,
+    )
+    .await
+    .expect("retry should be allowed");
+    let waited = Instant::now() - started;
+    tokio::time::resume();
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if matches!(
+            event.msg,
+            EventMsg::StreamError(_) | EventMsg::StreamRetryScheduled(_) | EventMsg::Warning(_)
+        ) {
+            events.push(event.msg);
+        }
+    }
+    (events, waited)
+}
+
+fn rate_limited(seconds: u64) -> CodexErr {
+    CodexErr::RetryLimit(RetryLimitReachedError {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        request_id: None,
+    })
+    .with_retry_after(RetryAfter::from_delay(Duration::from_secs(seconds)).expect("deadline"))
+}
+
+/// Tokio rounds timer deadlines up to the next millisecond, and `delay_ms` drops sub-millisecond
+/// parts, so the measured wait may exceed the reported delay by under two milliseconds.
+fn assert_waited(waited: Duration, reported: Duration) {
+    assert!(
+        (reported..reported + Duration::from_millis(2)).contains(&waited),
+        "waited {waited:?}, reported {reported:?}"
+    );
+}
+
+fn kinds(events: &[EventMsg]) -> Vec<String> {
+    events.iter().map(ToString::to_string).collect()
+}
+
+/// The first retry (which release builds report to nobody over WebSockets) is reported before
+/// the wait, with the server's delay, and the wait is unchanged.
+#[tokio::test]
+async fn first_server_advised_retry_is_reported_before_waiting() {
+    let (events, waited) = scheduled_retry_events(
+        /*report*/ true,
+        /*supports_websockets*/ false,
+        /*retries*/ 0,
+        /*max_retries*/ 5,
+        || rate_limited(152),
+        ResponsesStreamRequest::Sampling,
+    )
+    .await;
+    assert_waited(waited, Duration::from_secs(152));
+    assert_eq!(
+        kinds(&events),
+        vec!["stream_error", "stream_retry_scheduled"]
+    );
+    let EventMsg::StreamRetryScheduled(event) = &events[1] else {
+        unreachable!("checked above");
+    };
+    assert_eq!(
+        event,
+        &StreamRetryScheduledEvent {
+            attempt: 1,
+            max_attempts: Some(5),
+            delay_ms: 152_000,
+            server_advised: true,
+            http_status_code: Some(429),
+            request: StreamRetryRequest::Sampling,
+        }
+    );
+}
+
+/// Without server advice Codex's own backoff is reported as such, for remote compaction too.
+#[tokio::test]
+async fn local_backoff_retry_is_reported_with_its_delay() {
+    let (events, waited) = scheduled_retry_events(
+        /*report*/ true,
+        /*supports_websockets*/ false,
+        /*retries*/ 2,
+        /*max_retries*/ 4,
+        || CodexErr::Stream("stream closed before response.completed".to_string()),
+        ResponsesStreamRequest::RemoteCompactionV2,
+    )
+    .await;
+    let Some(EventMsg::StreamRetryScheduled(event)) = events.last() else {
+        panic!("expected a scheduled retry, got {:?}", kinds(&events));
+    };
+    assert_waited(waited, Duration::from_millis(event.delay_ms));
+    assert_eq!(
+        event,
+        &StreamRetryScheduledEvent {
+            attempt: 3,
+            max_attempts: Some(4),
+            delay_ms: event.delay_ms,
+            server_advised: false,
+            http_status_code: None,
+            request: StreamRetryRequest::RemoteCompaction,
+        }
+    );
+}
+
+/// The WebSocket-to-HTTPS fallback that waits for the server's deadline is reported before that
+/// wait, as the retry after the exhausted budget.
+#[tokio::test]
+async fn transport_fallback_wait_is_reported_before_waiting() {
+    let (events, waited) = scheduled_retry_events(
+        /*report*/ true,
+        /*supports_websockets*/ true,
+        /*retries*/ 2,
+        /*max_retries*/ 2,
+        || rate_limited(30),
+        ResponsesStreamRequest::Sampling,
+    )
+    .await;
+    assert_waited(waited, Duration::from_secs(30));
+    assert_eq!(kinds(&events), vec!["stream_retry_scheduled", "warning"]);
+    let EventMsg::StreamRetryScheduled(event) = &events[0] else {
+        unreachable!("checked above");
+    };
+    assert_eq!(
+        event,
+        &StreamRetryScheduledEvent {
+            attempt: 3,
+            max_attempts: Some(2),
+            delay_ms: 30_000,
+            server_advised: true,
+            http_status_code: Some(429),
+            request: StreamRetryRequest::Sampling,
+        }
+    );
+}
+
+/// Off (the default), nothing is reported and every branch waits exactly as before.
+#[tokio::test]
+async fn nothing_is_reported_unless_the_config_asks() {
+    let (events, waited) = scheduled_retry_events(
+        /*report*/ false,
+        /*supports_websockets*/ false,
+        /*retries*/ 0,
+        /*max_retries*/ 5,
+        || rate_limited(152),
+        ResponsesStreamRequest::Sampling,
+    )
+    .await;
+    assert_waited(waited, Duration::from_secs(152));
+    assert_eq!(kinds(&events), vec!["stream_error"]);
+
+    let (events, waited) = scheduled_retry_events(
+        /*report*/ false,
+        /*supports_websockets*/ true,
+        /*retries*/ 2,
+        /*max_retries*/ 2,
+        || rate_limited(30),
+        ResponsesStreamRequest::Sampling,
+    )
+    .await;
+    assert_waited(waited, Duration::from_secs(30));
+    assert_eq!(kinds(&events), vec!["warning"]);
 }

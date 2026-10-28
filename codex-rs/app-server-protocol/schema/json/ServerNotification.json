@@ -6694,6 +6694,87 @@
       ],
       "type": "object"
     },
+    "TurnRetryRequest": {
+      "description": "The Responses request a scheduled retry re-sends.",
+      "oneOf": [
+        {
+          "description": "The turn's sampling request.",
+          "enum": [
+            "sampling"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A remote compaction request.",
+          "enum": [
+            "remote_compaction"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "TurnRetryScheduledNotification": {
+      "description": "EXPERIMENTAL - Codex is about to wait `delayMs` and then re-send a model request that failed. Sent before the wait, for every retry Codex schedules (including the first, which the `error` notification with `willRetry: true` does not always report), only when the thread's config has `report_stream_retries = true`.",
+      "properties": {
+        "attempt": {
+          "description": "Which retry this is, counted from 1 within its budget. The WebSocket-to-HTTPS fallback retry, which follows an exhausted budget and starts a fresh one, is `maxAttempts + 1`.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "delayMs": {
+          "description": "How long Codex waits before re-sending the request, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "httpStatusCode": {
+          "description": "The HTTP status of the failure, when it had one.",
+          "format": "uint16",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxAttempts": {
+          "description": "The retry budget `attempt` counts against; null for retries without a limit (lost connections retried until the network returns).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "request": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TurnRetryRequest"
+            }
+          ],
+          "description": "The request that will be re-sent."
+        },
+        "serverAdvised": {
+          "description": "Whether the delay is the server's advice (`Retry-After` or an equivalent) rather than Codex's own backoff.",
+          "type": "boolean"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempt",
+        "delayMs",
+        "request",
+        "serverAdvised",
+        "threadId",
+        "turnId"
+      ],
+      "type": "object"
+    },
     "TurnStartedNotification": {
       "properties": {
         "threadId": {
@@ -7596,6 +7677,26 @@
         "params"
       ],
       "title": "Turn/completedNotification",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "method": {
+          "enum": [
+            "turn/retryScheduled"
+          ],
+          "title": "Turn/retryScheduledNotificationMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/TurnRetryScheduledNotification"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "title": "Turn/retryScheduledNotification",
       "type": "object"
     },
     {

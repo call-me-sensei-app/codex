@@ -1617,6 +1617,10 @@ pub enum EventMsg {
     /// and the system is handling it (e.g., retrying with backoff).
     StreamError(StreamErrorEvent),
 
+    /// Codex is about to wait and then re-send a Responses request that failed. Sent before the
+    /// wait, for every scheduled retry. Only sent when `report_stream_retries` is on.
+    StreamRetryScheduled(StreamRetryScheduledEvent),
+
     /// Notification that the agent is about to apply a code patch. Mirrors
     /// `ExecCommandBegin` so front‑ends can show progress indicators.
     PatchApplyBegin(PatchApplyBeginEvent),
@@ -3813,6 +3817,37 @@ pub struct DeprecationNoticeEvent {
 pub struct ThreadRolledBackEvent {
     /// Number of user turns that were removed from context.
     pub num_turns: u32,
+}
+
+/// The Responses request a scheduled retry re-sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum StreamRetryRequest {
+    /// A turn's sampling request.
+    Sampling,
+    /// A remote compaction request.
+    RemoteCompaction,
+}
+
+/// A retry Codex has scheduled for a failed Responses request, reported before it waits.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
+pub struct StreamRetryScheduledEvent {
+    /// Which retry this is, counted from 1 within its budget. The WebSocket-to-HTTPS fallback
+    /// retry, which follows an exhausted budget and starts a fresh one, is `max_attempts + 1`.
+    pub attempt: u64,
+    /// The retry budget `attempt` counts against; `None` for retries without a limit (lost
+    /// connections retried until the network returns).
+    pub max_attempts: Option<u64>,
+    /// How long Codex waits before re-sending the request, in milliseconds.
+    pub delay_ms: u64,
+    /// Whether the delay is the server's advice (`Retry-After` or an equivalent), as opposed to
+    /// Codex's own backoff.
+    pub server_advised: bool,
+    /// The HTTP status of the failure, when it had one.
+    pub http_status_code: Option<u16>,
+    /// The request that will be re-sent.
+    pub request: StreamRetryRequest,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
