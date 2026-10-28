@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "EXPERIMENTAL - tools a code-mode `exec` call's source names as calls (`tools.<name>(`) while the model is still writing it, before the cell runs. Sent only when the thread's config has `code_mode_report_tool_references = true`. Each name comes at most once per call, as written (a namespaced tool keeps its code-mode prefix, `more__job_status`), unchecked against the tools the cell can reach; a name in a string or comment followed by `(` is reported too.",
+  "properties": {
+    "itemId": {
+      "description": "The `exec` tool call's id.",
+      "type": "string"
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "tools": {
+      "description": "The names first referenced in this part of the stream, in order.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "turnId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "itemId",
+    "threadId",
+    "tools",
+    "turnId"
+  ],
+  "title": "CodeModeToolReferencedNotification",
+  "type": "object"
+}
