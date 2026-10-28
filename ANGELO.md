@@ -171,9 +171,13 @@ sends nothing while a tool's input streams.
   Names are not checked against the tools the cell can reach: Codex knows no
   client tool here, and the client decides what a name means to it.
 * The scan is lexical, not a parse: a call written inside a string or comment
-  is reported too, and a call through another name (`const t = tools`) or
-  optional call (`tools.x?.()`) is not. A report is a hint that the cell may
-  call the tool, never that it will.
+  is reported too, and a call through another name (`const t = tools`), an
+  optional call (`tools.x?.()`) or a computed name (`tools[result.name](...)`,
+  the form code mode's own tool-search guidance teaches for a deferred tool it
+  found) is not; a string-literal name (`tools["x"](`) is. A report is a hint
+  that the cell may call the tool, never that it will, and its absence proves
+  nothing. A client that needs the hint for a tool should declare that tool, so
+  the model calls it by name (Angelo declares its worker tools on Codex).
 * Cheap and bounded: one pass over each byte as it arrives (the stream may cut a
   name anywhere), no source kept, at most one name being read (128 bytes) and
   the names already reported (256 per call).
