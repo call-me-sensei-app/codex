@@ -698,6 +698,27 @@ async fn load_config_resolves_code_mode_hold_dynamic_tools() -> std::io::Result<
 }
 
 #[tokio::test]
+async fn load_config_resolves_code_mode_report_tool_references() -> std::io::Result<()> {
+    let codex_home = tempdir()?;
+    for (config_toml, expected) in [
+        ("", false),
+        ("code_mode_report_tool_references = true\n", true),
+        ("code_mode_report_tool_references = false\n", false),
+    ] {
+        let parsed: ConfigToml =
+            toml::from_str(config_toml).expect("TOML deserialization should succeed");
+        let config = Config::load_from_base_config_with_overrides(
+            parsed,
+            ConfigOverrides::default(),
+            codex_home.abs(),
+        )
+        .await?;
+        assert_eq!(config.code_mode.report_tool_references, expected, "{config_toml}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn load_config_resolves_tool_registry_config() -> std::io::Result<()> {
     let codex_home = tempdir()?;
 

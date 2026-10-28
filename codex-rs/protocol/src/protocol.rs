@@ -1624,6 +1624,10 @@ pub enum EventMsg {
     /// Latest model-generated structured changes for an `apply_patch` call.
     PatchApplyUpdated(PatchApplyUpdatedEvent),
 
+    /// Tools a code-mode `exec` cell's source names as calls while the model is still writing
+    /// it. Only sent when `code_mode_report_tool_references` is on.
+    CodeModeToolReferenced(CodeModeToolReferencedEvent),
+
     /// Notification that a patch application has finished.
     PatchApplyEnd(PatchApplyEndEvent),
 
@@ -3852,6 +3856,17 @@ pub struct PatchApplyUpdatedEvent {
     pub call_id: String,
     /// Structured file changes parsed from the model-generated patch input so far.
     pub changes: HashMap<PathBuf, FileChange>,
+}
+
+/// Tools first named as calls (`tools.<name>(`) in the streamed source of a code-mode `exec`
+/// call. Each name is reported once per call, as written (a namespaced tool keeps its code-mode
+/// prefix, e.g. `more__job_status`), and is not checked against the tools the cell can reach.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
+pub struct CodeModeToolReferencedEvent {
+    /// Identifier of the `exec` tool call whose source names the tools.
+    pub call_id: String,
+    /// The names first referenced in this part of the stream, in the order they appear.
+    pub tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]

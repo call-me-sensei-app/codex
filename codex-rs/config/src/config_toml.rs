@@ -515,6 +515,11 @@ pub struct ConfigToml {
     /// code-mode cell is kept open past its yield time instead of yielding to the model.
     pub code_mode_hold_dynamic_tools: Option<Vec<String>>,
 
+    /// Report the tools a code-mode `exec` cell's source names as calls (`tools.<name>(`) while
+    /// the model is still writing it, as `CodeModeToolReferenced` events (app-server:
+    /// `item/codeMode/toolReferenced`). Off by default.
+    pub code_mode_report_tool_references: Option<bool>,
+
     /// Suppress warnings about unstable (under development) features.
     pub suppress_unstable_features_warning: Option<bool>,
 

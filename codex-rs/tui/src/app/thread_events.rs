@@ -281,6 +281,7 @@ impl ThreadEventStore {
             notification.as_ref(),
             ServerNotification::RawResponseItemCompleted(_)
                 | ServerNotification::FileChangePatchUpdated(_)
+                | ServerNotification::CodeModeToolReferenced(_)
                 | ServerNotification::ServerRequestResolved(_)
                 | ServerNotification::McpToolCallProgress(_)
                 | ServerNotification::ThreadAttachmentUpdated(_)

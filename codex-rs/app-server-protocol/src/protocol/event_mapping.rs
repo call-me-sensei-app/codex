@@ -3,6 +3,7 @@ use crate::protocol::item_builders::build_command_execution_begin_item;
 use crate::protocol::item_builders::build_command_execution_end_item;
 use crate::protocol::item_builders::convert_patch_changes;
 use crate::protocol::v2::AgentMessageDeltaNotification;
+use crate::protocol::v2::CodeModeToolReferencedNotification;
 use crate::protocol::v2::CollabAgentState;
 use crate::protocol::v2::CollabAgentTool;
 use crate::protocol::v2::CollabAgentToolCallStatus;
@@ -427,6 +428,14 @@ pub fn item_event_to_server_notification(
                 changes: convert_patch_changes(&event.changes),
             })
         }
+        EventMsg::CodeModeToolReferenced(event) => {
+            ServerNotification::CodeModeToolReferenced(CodeModeToolReferencedNotification {
+                thread_id,
+                turn_id,
+                item_id: event.call_id,
+                tools: event.tools,
+            })
+        }
         EventMsg::ExecCommandBegin(exec_command_begin_event) => {
             ServerNotification::ItemStarted(ItemStartedNotification {
                 thread_id,
@@ -611,6 +620,38 @@ mod tests {
                 item_id: "call-1".to_string(),
                 delta: "hello".to_string(),
             },
+        );
+    }
+
+    #[test]
+    fn code_mode_tool_referenced_maps_to_an_experimental_notification() {
+        use crate::experimental_api::ExperimentalApi;
+        let notification = item_event_to_server_notification(
+            EventMsg::CodeModeToolReferenced(
+                codex_protocol::protocol::CodeModeToolReferencedEvent {
+                    call_id: "exec-1".to_string(),
+                    tools: vec!["move_object".to_string(), "more__job_status".to_string()],
+                },
+            ),
+            "thread-1",
+            "turn-1",
+        );
+
+        assert_eq!(
+            notification.experimental_reason(),
+            Some("item/codeMode/toolReferenced")
+        );
+        assert_eq!(
+            serde_json::to_value(&notification).expect("notification serializes"),
+            serde_json::json!({
+                "method": "item/codeMode/toolReferenced",
+                "params": {
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "itemId": "exec-1",
+                    "tools": ["move_object", "more__job_status"],
+                },
+            })
         );
     }
 }

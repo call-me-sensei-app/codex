@@ -7,6 +7,7 @@ mod output;
 mod response_adapter;
 mod telemetry;
 mod tool_definitions;
+mod tool_references;
 mod wait_handler;
 pub(crate) mod wait_spec;
 

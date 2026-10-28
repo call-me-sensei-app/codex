@@ -1,6 +1,6 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.163.0-hold`) is a minimal fork of
+This branch (`angelo/rust-v0.163.0-tool-referenced`, on `angelo/rust-v0.163.0-hold`) is a minimal fork of
 [openai/codex](https://github.com/openai/codex) at tag `rust-v0.163.0`, the
 latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
 build of it and drives `codex app-server` over stdio. Angelo ships on the
@@ -8,7 +8,7 @@ latest stable release: each new one gets a branch `angelo/<tag>` with these
 patches carried over. The previous base, `rust-v0.162.0-alpha.17.2`, is on
 `angelo/cache-affinity-key`.
 
-The fork carries four patches and will be retired as soon as upstream Codex
+The fork carries five patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -141,6 +141,46 @@ of 2.
 Upstream has no equivalent.
 
 
+## The patch: tools an exec cell names, reported while it streams
+
+In code mode the model writes a JavaScript cell (the `exec` custom tool), and a
+call in it reaches the client only once the whole cell has been written and
+runs. A client that needs time to prepare for one of its tools (Angelo launches
+a worker Blender, 1.5 to 3.9 s, before its parallel-edit start tool can use it)
+cannot begin until then, although the model may name the tool tens of seconds
+earlier (one Angelo lead wrote its start cell for about 60 s). The app-server
+sends nothing while a tool's input streams.
+
+* The client opts in with `code_mode_report_tool_references = true` (top
+  level, so a Codex without this patch ignores it; `-c` works too). Off by
+  default: nothing is scanned or sent.
+* Core's existing tool-argument diff hook (`ToolArgumentDiffConsumer`, the one
+  apply_patch uses for `item/fileChange/patchUpdated`) gets a consumer for
+  `exec` (`core/src/tools/code_mode/tool_references.rs`). It scans the streamed
+  source as it arrives, and the first time the cell names a tool as a call,
+  `tools.<name>(` or `tools["<name>"](` (whitespace allowed between the tokens),
+  it emits `EventMsg::CodeModeToolReferenced { call_id, tools }`.
+* The app-server sends it as the experimental v2 notification
+  `item/codeMode/toolReferenced`
+  `{threadId, turnId, itemId (the exec call id), tools}` (so only to a client
+  with `experimentalApi`; `optOutNotificationMethods` applies). It is
+  transient: never written to the rollout.
+* Each name comes at most once per call, exactly as written (a namespaced or
+  deferred tool keeps its code-mode prefix, `more__job_status`); `tools` lists
+  the names first seen in one streamed chunk, in order, and is usually one.
+  Names are not checked against the tools the cell can reach: Codex knows no
+  client tool here, and the client decides what a name means to it.
+* The scan is lexical, not a parse: a call written inside a string or comment
+  is reported too, and a call through another name (`const t = tools`) or
+  optional call (`tools.x?.()`) is not. A report is a hint that the cell may
+  call the tool, never that it will.
+* Cheap and bounded: one pass over each byte as it arrives (the stream may cut a
+  name anywhere), no source kept, at most one name being read (128 bytes) and
+  the names already reported (256 per call).
+
+Upstream has no equivalent.
+
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -181,6 +221,22 @@ Upstream has no equivalent.
   held exec at once and an interrupt ends it. `config_tests.rs`
   (`load_config_resolves_code_mode_hold_dynamic_tools`): the key read from TOML.
 
+* `codex-rs/core/src/tools/code_mode/tool_references_tests.rs`: a call found
+  however the stream cuts it (every two-chunk split and char by char), the
+  dotted, bracketed and namespaced (`more__`) forms, each name once in order,
+  names not called (a reference, a member call, another object, a member chain,
+  computed or non-identifier names, non-ASCII identifiers), a call in a string
+  or comment reported, a failed candidate not hiding the next, the name and
+  per-call bounds, and nothing sent unless enabled.
+* `codex-rs/core/tests/suite/code_mode_tool_references.rs` (real code-mode
+  host): a streamed exec reports its tools before the cell runs and its call
+  reaches the client, once each, the `more__` name as written; with the setting
+  off, nothing. `config_tests.rs`
+  (`load_config_resolves_code_mode_report_tool_references`) reads the key, and
+  `event_mapping.rs`
+  (`code_mode_tool_referenced_maps_to_an_experimental_notification`) pins the
+  notification and its experimental gate.
+
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
 
 ## Building
@@ -207,6 +263,7 @@ works unchanged; building it here also needs the prebuilt V8 archive that the
 When upstream ships equivalents, Angelo switches back to the upstream Codex
 CLI and this branch is no longer maintained. Until then, check each new
 release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`,
-the `responses_request_compression` function in `codex-rs/core/src/client.rs`, and
+the `responses_request_compression` function in `codex-rs/core/src/client.rs`,
 whether a yield in `codex-rs/core/src/tools/code_mode/` still reaches the model
-while a dynamic tool call is unanswered.
+while a dynamic tool call is unanswered, and whether the app-server reports an
+`exec` cell's tool calls while its input streams.

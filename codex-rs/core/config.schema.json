@@ -7030,6 +7030,10 @@
       },
       "type": "array"
     },
+    "code_mode_report_tool_references": {
+      "description": "Report the tools a code-mode `exec` cell's source names as calls (`tools.<name>(`) while the model is still writing it, as `CodeModeToolReferenced` events (app-server: `item/codeMode/toolReferenced`). Off by default.",
+      "type": "boolean"
+    },
     "compact_prompt": {
       "description": "Compact prompt used for history compaction.",
       "type": "string"

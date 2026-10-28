@@ -1538,6 +1538,23 @@ pub struct FileChangePatchUpdatedNotification {
     pub changes: Vec<FileUpdateChange>,
 }
 
+/// EXPERIMENTAL - tools a code-mode `exec` call's source names as calls (`tools.<name>(`) while
+/// the model is still writing it, before the cell runs. Sent only when the thread's config has
+/// `code_mode_report_tool_references = true`. Each name comes at most once per call, as written
+/// (a namespaced tool keeps its code-mode prefix, `more__job_status`), unchecked against the tools
+/// the cell can reach; a name in a string or comment followed by `(` is reported too.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct CodeModeToolReferencedNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    /// The `exec` tool call's id.
+    pub item_id: String,
+    /// The names first referenced in this part of the stream, in order.
+    pub tools: Vec<String>,
+}
+
 v2_enum_from_core! {
     /// Distinguishes a command approval from input sent to an existing terminal.
     #[derive(Default)]

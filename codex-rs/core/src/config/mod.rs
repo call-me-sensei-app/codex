@@ -1211,6 +1211,8 @@ pub struct CodeModeConfig {
     pub direct_only_tool_namespaces: Vec<String>,
     /// Dynamic tools whose unanswered calls keep a code-mode cell open past its yield time.
     pub hold_dynamic_tools: Vec<String>,
+    /// Report tools an `exec` cell's streamed source names as calls (`CodeModeToolReferenced`).
+    pub report_tool_references: bool,
     /// Keep code mode fail-closed when the standalone host is unavailable.
     pub disable_in_process_fallback: bool,
 }
@@ -1224,6 +1226,7 @@ impl Default for CodeModeConfig {
             excluded_tool_namespaces: Vec::new(),
             direct_only_tool_namespaces: Vec::new(),
             hold_dynamic_tools: Vec::new(),
+            report_tool_references: false,
             disable_in_process_fallback: false,
         }
     }
@@ -2810,6 +2813,9 @@ fn resolve_code_mode_config(config_toml: &ConfigToml) -> CodeModeConfig {
         hold_dynamic_tools: config_toml
             .code_mode_hold_dynamic_tools
             .clone()
+            .unwrap_or_default(),
+        report_tool_references: config_toml
+            .code_mode_report_tool_references
             .unwrap_or_default(),
         disable_in_process_fallback: host
             .and_then(|config| config.disable_in_process_fallback)

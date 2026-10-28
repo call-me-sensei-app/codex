@@ -68,6 +68,7 @@ mod code_mode;
 mod code_mode_elicitation;
 mod code_mode_host_call_hold;
 mod code_mode_model_messages;
+mod code_mode_tool_references;
 mod codex_apps_protocol;
 mod codex_delegate;
 mod collaboration_instructions;
