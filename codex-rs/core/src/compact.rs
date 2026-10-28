@@ -19,6 +19,8 @@ use crate::hook_runtime::run_post_compact_hooks;
 use crate::hook_runtime::run_pre_compact_hooks;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CompactionTurnMetadata;
+use crate::responses_retry::RetryFailure;
+use crate::responses_retry::report_scheduled_retry;
 use crate::session::RequestEffortUsage;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -49,6 +51,7 @@ use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::StreamRetryRequest;
 use codex_protocol::protocol::WarningEvent;
 use codex_protocol::user_input::UserInput;
 use codex_rollout_trace::InferenceTraceContext;
@@ -362,13 +365,27 @@ async fn run_compact_task_inner_impl(
                 if retries < max_retries {
                     retries += 1;
                     let delay = backoff(retries);
+                    let failure = RetryFailure::of(&e);
                     sess.notify_stream_error(
                         turn_context.as_ref(),
                         format!("Reconnecting... {retries}/{max_retries}"),
                         e,
                     )
                     .await;
-                    tokio::time::sleep(delay).await;
+                    // `sleep(d)` is `sleep_until(now + d)`; the deadline is taken first so that
+                    // reporting the retry does not add to the wait.
+                    let retry_at = tokio::time::Instant::now() + delay;
+                    report_scheduled_retry(sess.as_ref(), turn_context.as_ref(), || {
+                        failure.scheduled(
+                            retries,
+                            Some(max_retries),
+                            delay,
+                            /*server_advised*/ false,
+                            StreamRetryRequest::LocalCompaction,
+                        )
+                    })
+                    .await;
+                    tokio::time::sleep_until(retry_at).await;
                     continue;
                 } else {
                     return Err(e);

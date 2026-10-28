@@ -151,37 +151,65 @@ not sent at all for the first retry while WebSockets are on
 (`report_error` in `core/src/responses_retry.rs`). The agent looked frozen for
 minutes.
 
-* The client opts in with `report_stream_retries = true` (top level, so a Codex
-  without this patch ignores it; `-c` works too). Off by default: nothing is
-  sent, and the retry policy, timing and the upstream `error` notification are
-  unchanged either way.
-* Every time `handle_response_stream_error` is about to wait and re-send a
-  Responses request (sampling or remote compaction), core emits
-  `EventMsg::StreamRetryScheduled` before the wait: the bounded retries (every
-  attempt, including the first), the unbounded connection retries
-  (`max_attempts: None`) and the WebSocket-to-HTTPS fallback when it waits for
-  a server deadline (`attempt` is then `max_attempts + 1`: the fallback follows
-  the exhausted budget and starts a fresh one). The wait's deadline is fixed
-  before the event is sent, so reporting never lengthens it.
+* The client opts in with `report_stream_retries = true` (top level; `-c`
+  works too). Off by default: nothing is sent, and the retry policy, timing and
+  the upstream `error` notification are unchanged either way. A Codex without
+  this patch does not know the key: it warns that it is ignoring an
+  unrecognized setting, and with strict config checking it rejects the config
+  (`config/src/strict_config.rs`), so set the key only for a patched Codex.
+* Core emits `EventMsg::StreamRetryScheduled` before every wait that precedes a
+  re-sent model request in a turn's retry loops:
+  * `handle_response_stream_error` (sampling and remote compaction): the bounded
+    retries (every attempt, including the first), the unbounded connection
+    retries (`max_attempts: None`), and the WebSocket-to-HTTPS fallback,
+    which waits for the server's deadline when there is one and otherwise
+    re-sends at once (`delay_ms: 0`, so a client counting re-sends sees it).
+    The fallback's `attempt` is `max_attempts + 1`: it follows the exhausted
+    budget and starts a fresh one.
+  * local compaction (`core/src/compact.rs`), which retries with Codex's own
+    backoff (`request: local_compaction`).
+* The wait's deadline is fixed before the event is sent, so the request is
+  re-sent at that deadline, or once the event has been emitted if that takes
+  longer (`send_event` also appends it to the rollout).
 * Fields are facts about the scheduled retry: `attempt`, `max_attempts`,
   `delay_ms` (the wait, from the clock sample the deadline uses),
-  `server_advised` (`Retry-After` or an equivalent set the delay),
-  `http_status_code` (when the failure had one) and `request`
-  (`sampling` | `remote_compaction`). Nothing is specific to a status, a
-  transport or a provider.
+  `server_advised` (`Retry-After` or an equivalent set the delay), `reason`,
+  `http_status_code` and `request` (`sampling` | `remote_compaction` |
+  `local_compaction`). `reason` is the kind of the error Codex holds, for any
+  error: a retained status decides it first (429 `rate_limited`, 5xx
+  `server_error`, another `http_error`), otherwise the error's kind
+  (`rate_limited` for an in-stream rate limit, `server_overloaded`,
+  `server_error`, `connection`, `stream`, `timeout`, `content_filter`,
+  `other`). `http_status_code` is set only when Codex's error retained the
+  status: some errors keep only their kind (a 500 becomes `server_error`, a 503
+  `server_is_overloaded` becomes `server_overloaded`, both without a status).
+  Nothing is specific to a status, a transport or a provider.
 * The app-server sends it as the experimental v2 notification
   `turn/retryScheduled`
-  `{threadId, turnId, attempt, maxAttempts, delayMs, serverAdvised, httpStatusCode, request}`
+  `{threadId, turnId, attempt, maxAttempts, delayMs, serverAdvised, reason, httpStatusCode, request}`
   (`maxAttempts` and `httpStatusCode` may be null), only to a client with
   `experimentalApi`; `optOutNotificationMethods` applies.
+* The wait can end early: a steer or an interrupt cancels it
+  (`or_cancel` around the handler in `core/src/session/turn.rs`). A client must
+  treat any later notification for the turn (a delta, an item, `turn/completed`,
+  another `turn/retryScheduled`) as the end of the wait, not count down
+  `delayMs` regardless.
 * It is written to the rollout as an `event_msg` (`stream_retry_scheduled`), so
   waits can be found afterwards; thread history, resume and metadata ignore it.
   A Codex without the patch skips such a line when it reads the rollout, as it
-  skips any line it cannot parse.
-* Not covered: the HTTP layer's own retries inside one request
-  (`codex-client` `run_with_retry`, for 5xx and transport errors, up to
-  `request_max_retries`), which happen below the stream loop. 429s never retry
-  there (`retry_429: false`).
+  skips any line it cannot parse. As with any new event type, if such a line is
+  the last of a paginated rollout, an older Codex resuming it takes its next
+  ordinal from the record before (`rollout/src/ordinal.rs` skips the line it
+  cannot parse), so its first new record repeats the skipped line's ordinal.
+* Not covered:
+  * the HTTP layer's own retries inside one request (`codex-client`
+    `run_with_retry`, for 5xx and transport errors, up to `request_max_retries`,
+    default 4), which run below these loops and stay silent: a 503 with
+    `Retry-After: 120` can wait about 8 minutes there before the stream loop
+    reports anything. 429s never retry there (`retry_429: false`). The 502
+    integration test sets `request_max_retries = 0` so the stream loop retries.
+  * retries in Guardian reviewer and other internal sub-agent sessions: they
+    emit on their own threads, which usually have no app-server listener.
 
 Upstream has no equivalent (checked at `rust-v0.163.0` and `rust-v0.164.0`).
 
@@ -226,18 +254,25 @@ Upstream has no equivalent (checked at `rust-v0.163.0` and `rust-v0.164.0`).
   held exec at once and an interrupt ends it. `config_tests.rs`
   (`load_config_resolves_code_mode_hold_dynamic_tools`): the key read from TOML.
 
-* `codex-rs/core/src/responses_retry_tests.rs`: on virtual time, the first
-  server-advised retry reported before the wait with the server's delay and the
-  wait unchanged, local backoff reported as such (remote compaction), the
-  WebSocket-to-HTTPS fallback wait, and nothing reported when off.
+* `codex-rs/core/src/responses_retry_tests.rs`: on virtual time, each report
+  already sent while the handler waits and before time moves: the first
+  server-advised retry (with WebSockets off and on) with the server's delay and
+  the wait unchanged, local backoff (remote compaction), the WebSocket-to-HTTPS
+  fallback with and without a deadline, the unbounded connection retries with
+  the key on and off, and nothing reported when off; the `reason` and status
+  for each kind of error. The release-build suppression of the first upstream
+  `stream_error` cannot be exercised: tests run with debug assertions, which
+  always send it.
 * `codex-rs/core/tests/suite/stream_retry_scheduled.rs` (mock Responses
   server): a 429 with `Retry-After: 1` reported once as attempt 1 before the
-  retry is sent, written to the rollout, and the turn completes; a 502 reported
-  with local backoff; off, no report and otherwise the same events.
+  re-sent request's output, written to the rollout, and the turn completes; a
+  502 with local backoff; a local compaction retry; off, no report and
+  otherwise the same events.
   `config_tests.rs` (`load_config_resolves_report_stream_retries`) reads the
   key, and `event_mapping.rs`
-  (`stream_retry_scheduled_maps_to_an_experimental_notification`) pins the
-  notification JSON and its experimental gate.
+  (`stream_retry_scheduled_maps_to_an_experimental_notification`,
+  `every_stream_retry_reason_maps_to_its_wire_name`) pins the notification
+  JSON and its experimental gate.
 
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
 

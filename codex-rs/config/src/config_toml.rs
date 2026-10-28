@@ -515,9 +515,10 @@ pub struct ConfigToml {
     /// code-mode cell is kept open past its yield time instead of yielding to the model.
     pub code_mode_hold_dynamic_tools: Option<Vec<String>>,
 
-    /// Report every retry Codex schedules for a Responses request (sampling or remote compaction)
-    /// before it waits, with the attempt, the delay and whether the server advised it, as
-    /// `StreamRetryScheduled` events (app-server: `turn/retryScheduled`). Off by default.
+    /// Report every retry a turn's retry loops schedule for a model request (sampling, remote or
+    /// local compaction) before Codex waits, with the attempt, the delay, whether the server
+    /// advised it and the kind of failure, as `StreamRetryScheduled` events (app-server:
+    /// `turn/retryScheduled`). Off by default.
     pub report_stream_retries: Option<bool>,
 
     /// Suppress warnings about unstable (under development) features.

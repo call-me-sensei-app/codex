@@ -18,10 +18,12 @@ use crate::protocol::v2::ReasoningSummaryTextDeltaNotification;
 use crate::protocol::v2::ReasoningTextDeltaNotification;
 use crate::protocol::v2::TerminalInteractionNotification;
 use crate::protocol::v2::ThreadItem;
+use crate::protocol::v2::TurnRetryReason;
 use crate::protocol::v2::TurnRetryRequest;
 use crate::protocol::v2::TurnRetryScheduledNotification;
 use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem as CoreDynamicToolCallOutputContentItem;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::StreamRetryReason;
 use codex_protocol::protocol::StreamRetryRequest;
 use std::collections::HashMap;
 
@@ -438,10 +440,22 @@ pub fn item_event_to_server_notification(
                 max_attempts: event.max_attempts,
                 delay_ms: event.delay_ms,
                 server_advised: event.server_advised,
+                reason: match event.reason {
+                    StreamRetryReason::RateLimited => TurnRetryReason::RateLimited,
+                    StreamRetryReason::ServerOverloaded => TurnRetryReason::ServerOverloaded,
+                    StreamRetryReason::ServerError => TurnRetryReason::ServerError,
+                    StreamRetryReason::HttpError => TurnRetryReason::HttpError,
+                    StreamRetryReason::Connection => TurnRetryReason::Connection,
+                    StreamRetryReason::Stream => TurnRetryReason::Stream,
+                    StreamRetryReason::Timeout => TurnRetryReason::Timeout,
+                    StreamRetryReason::ContentFilter => TurnRetryReason::ContentFilter,
+                    StreamRetryReason::Other => TurnRetryReason::Other,
+                },
                 http_status_code: event.http_status_code,
                 request: match event.request {
                     StreamRetryRequest::Sampling => TurnRetryRequest::Sampling,
                     StreamRetryRequest::RemoteCompaction => TurnRetryRequest::RemoteCompaction,
+                    StreamRetryRequest::LocalCompaction => TurnRetryRequest::LocalCompaction,
                 },
             })
         }
@@ -644,6 +658,7 @@ mod tests {
                     max_attempts: Some(5),
                     delay_ms: 152_000,
                     server_advised: true,
+                    reason: StreamRetryReason::RateLimited,
                     http_status_code: Some(429),
                     request: StreamRetryRequest::Sampling,
                 },
@@ -654,6 +669,7 @@ mod tests {
                     "maxAttempts": 5,
                     "delayMs": 152_000,
                     "serverAdvised": true,
+                    "reason": "rate_limited",
                     "httpStatusCode": 429,
                     "request": "sampling",
                 }),
@@ -664,6 +680,7 @@ mod tests {
                     max_attempts: None,
                     delay_ms: 20_000,
                     server_advised: false,
+                    reason: StreamRetryReason::Connection,
                     http_status_code: None,
                     request: StreamRetryRequest::RemoteCompaction,
                 },
@@ -674,8 +691,31 @@ mod tests {
                     "maxAttempts": null,
                     "delayMs": 20_000,
                     "serverAdvised": false,
+                    "reason": "connection",
                     "httpStatusCode": null,
                     "request": "remote_compaction",
+                }),
+            ),
+            (
+                StreamRetryScheduledEvent {
+                    attempt: 1,
+                    max_attempts: Some(5),
+                    delay_ms: 0,
+                    server_advised: false,
+                    reason: StreamRetryReason::ServerOverloaded,
+                    http_status_code: None,
+                    request: StreamRetryRequest::LocalCompaction,
+                },
+                serde_json::json!({
+                    "threadId": "thread-1",
+                    "turnId": "turn-1",
+                    "attempt": 1,
+                    "maxAttempts": 5,
+                    "delayMs": 0,
+                    "serverAdvised": false,
+                    "reason": "server_overloaded",
+                    "httpStatusCode": null,
+                    "request": "local_compaction",
                 }),
             ),
         ];
@@ -692,6 +732,45 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(&notification).expect("notification serializes"),
                 serde_json::json!({"method": "turn/retryScheduled", "params": params})
+            );
+        }
+    }
+
+    #[test]
+    fn every_stream_retry_reason_maps_to_its_wire_name() {
+        use codex_protocol::protocol::StreamRetryScheduledEvent;
+
+        let reasons = [
+            (StreamRetryReason::RateLimited, "rate_limited"),
+            (StreamRetryReason::ServerOverloaded, "server_overloaded"),
+            (StreamRetryReason::ServerError, "server_error"),
+            (StreamRetryReason::HttpError, "http_error"),
+            (StreamRetryReason::Connection, "connection"),
+            (StreamRetryReason::Stream, "stream"),
+            (StreamRetryReason::Timeout, "timeout"),
+            (StreamRetryReason::ContentFilter, "content_filter"),
+            (StreamRetryReason::Other, "other"),
+        ];
+        for (reason, wire) in reasons {
+            let notification = item_event_to_server_notification(
+                EventMsg::StreamRetryScheduled(StreamRetryScheduledEvent {
+                    attempt: 1,
+                    max_attempts: Some(1),
+                    delay_ms: 1,
+                    server_advised: false,
+                    reason,
+                    http_status_code: None,
+                    request: StreamRetryRequest::Sampling,
+                }),
+                "thread-1",
+                "turn-1",
+            );
+            let value = serde_json::to_value(&notification).expect("notification serializes");
+            assert_eq!(value["params"]["reason"], wire);
+            // The core event uses the same names (it is persisted to the rollout).
+            assert_eq!(
+                serde_json::to_value(reason).expect("reason serializes"),
+                wire
             );
         }
     }

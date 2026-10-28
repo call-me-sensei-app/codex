@@ -8031,7 +8031,7 @@
       "description": "Experimental / do not use. Realtime websocket session selection. `version` controls v1/v2 and `type` controls conversational/transcription."
     },
     "report_stream_retries": {
-      "description": "Report every retry Codex schedules for a Responses request (sampling or remote compaction) before it waits, with the attempt, the delay and whether the server advised it, as `StreamRetryScheduled` events (app-server: `turn/retryScheduled`). Off by default.",
+      "description": "Report every retry a turn's retry loops schedule for a model request (sampling, remote or local compaction) before Codex waits, with the attempt, the delay, whether the server advised it and the kind of failure, as `StreamRetryScheduled` events (app-server: `turn/retryScheduled`). Off by default.",
       "type": "boolean"
     },
     "responses_api_metadata": {

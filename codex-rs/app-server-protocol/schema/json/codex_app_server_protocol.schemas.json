@@ -26129,8 +26129,76 @@
         "title": "TurnPlanUpdatedNotification",
         "type": "object"
       },
+      "TurnRetryReason": {
+        "description": "The kind of failure a retry follows, from the error Codex holds for it.",
+        "oneOf": [
+          {
+            "description": "The server rate-limited the request (HTTP 429, or an in-stream rate-limit error).",
+            "enum": [
+              "rate_limited"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The server reported it is overloaded.",
+            "enum": [
+              "server_overloaded"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The server failed (HTTP 5xx, or an internal-server error).",
+            "enum": [
+              "server_error"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another HTTP status.",
+            "enum": [
+              "http_error"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The connection could not be made or was lost before a response.",
+            "enum": [
+              "connection"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The response stream failed or ended early.",
+            "enum": [
+              "stream"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The request or the stream timed out.",
+            "enum": [
+              "timeout"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The response was stopped by a content filter.",
+            "enum": [
+              "content_filter"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Any other retryable failure.",
+            "enum": [
+              "other"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "TurnRetryRequest": {
-        "description": "The Responses request a scheduled retry re-sends.",
+        "description": "The model request a scheduled retry re-sends.",
         "oneOf": [
           {
             "description": "The turn's sampling request.",
@@ -26145,12 +26213,19 @@
               "remote_compaction"
             ],
             "type": "string"
+          },
+          {
+            "description": "A local compaction (summarization) request.",
+            "enum": [
+              "local_compaction"
+            ],
+            "type": "string"
           }
         ]
       },
       "TurnRetryScheduledNotification": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "description": "EXPERIMENTAL - Codex is about to wait `delayMs` and then re-send a model request that failed. Sent before the wait, for every retry Codex schedules (including the first, which the `error` notification with `willRetry: true` does not always report), only when the thread's config has `report_stream_retries = true`.",
+        "description": "EXPERIMENTAL - Codex is about to wait `delayMs` and then re-send a model request that failed. Sent before the wait, for every retry the turn's retry loops schedule (including the first, which the `error` notification with `willRetry: true` does not always report), only when the thread's config has `report_stream_retries = true`. The wait can end early (a steer or an interrupt cancels it), so treat any later notification for the turn (a delta, an item, `turn/completed`, another `turn/retryScheduled`) as the end of the wait.",
         "properties": {
           "attempt": {
             "description": "Which retry this is, counted from 1 within its budget. The WebSocket-to-HTTPS fallback retry, which follows an exhausted budget and starts a fresh one, is `maxAttempts + 1`.",
@@ -26159,13 +26234,13 @@
             "type": "integer"
           },
           "delayMs": {
-            "description": "How long Codex waits before re-sending the request, in milliseconds.",
+            "description": "How long Codex waits before re-sending the request, in milliseconds (0 when it re-sends at once).",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
           },
           "httpStatusCode": {
-            "description": "The HTTP status of the failure, when it had one.",
+            "description": "The failure's HTTP status, when Codex's error retained it (some errors keep only their kind, e.g. a 500 is `server_error` with no status).",
             "format": "uint16",
             "minimum": 0.0,
             "type": [
@@ -26181,6 +26256,14 @@
               "integer",
               "null"
             ]
+          },
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/TurnRetryReason"
+              }
+            ],
+            "description": "The kind of failure the retry follows."
           },
           "request": {
             "allOf": [
@@ -26204,6 +26287,7 @@
         "required": [
           "attempt",
           "delayMs",
+          "reason",
           "request",
           "serverAdvised",
           "threadId",

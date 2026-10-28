@@ -1617,8 +1617,9 @@ pub enum EventMsg {
     /// and the system is handling it (e.g., retrying with backoff).
     StreamError(StreamErrorEvent),
 
-    /// Codex is about to wait and then re-send a Responses request that failed. Sent before the
-    /// wait, for every scheduled retry. Only sent when `report_stream_retries` is on.
+    /// Codex is about to wait and then re-send a model request that failed. Sent before the
+    /// wait, for every retry the turn's retry loops schedule. Only sent when
+    /// `report_stream_retries` is on.
     StreamRetryScheduled(StreamRetryScheduledEvent),
 
     /// Notification that the agent is about to apply a code patch. Mirrors
@@ -3819,7 +3820,7 @@ pub struct ThreadRolledBackEvent {
     pub num_turns: u32,
 }
 
-/// The Responses request a scheduled retry re-sends.
+/// The model request a scheduled retry re-sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(rename_all = "snake_case")]
@@ -3828,9 +3829,36 @@ pub enum StreamRetryRequest {
     Sampling,
     /// A remote compaction request.
     RemoteCompaction,
+    /// A local compaction (summarization) request.
+    LocalCompaction,
 }
 
-/// A retry Codex has scheduled for a failed Responses request, reported before it waits.
+/// The kind of failure a retry follows, from the error Codex holds for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum StreamRetryReason {
+    /// The server rate-limited the request (HTTP 429, or an in-stream rate-limit error).
+    RateLimited,
+    /// The server reported it is overloaded.
+    ServerOverloaded,
+    /// The server failed (HTTP 5xx, or an internal-server error).
+    ServerError,
+    /// Another HTTP status.
+    HttpError,
+    /// The connection could not be made or was lost before a response.
+    Connection,
+    /// The response stream failed or ended early.
+    Stream,
+    /// The request or the stream timed out.
+    Timeout,
+    /// The response was stopped by a content filter.
+    ContentFilter,
+    /// Any other retryable failure.
+    Other,
+}
+
+/// A retry Codex has scheduled for a failed model request, reported before it waits.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
 pub struct StreamRetryScheduledEvent {
     /// Which retry this is, counted from 1 within its budget. The WebSocket-to-HTTPS fallback
@@ -3839,12 +3867,16 @@ pub struct StreamRetryScheduledEvent {
     /// The retry budget `attempt` counts against; `None` for retries without a limit (lost
     /// connections retried until the network returns).
     pub max_attempts: Option<u64>,
-    /// How long Codex waits before re-sending the request, in milliseconds.
+    /// How long Codex waits before re-sending the request, in milliseconds (0 when it re-sends
+    /// at once).
     pub delay_ms: u64,
     /// Whether the delay is the server's advice (`Retry-After` or an equivalent), as opposed to
     /// Codex's own backoff.
     pub server_advised: bool,
-    /// The HTTP status of the failure, when it had one.
+    /// The kind of failure the retry follows.
+    pub reason: StreamRetryReason,
+    /// The failure's HTTP status, when Codex's error retained it (some errors keep only their
+    /// kind, e.g. a 500 is `server_error` with no status).
     pub http_status_code: Option<u16>,
     /// The request that will be re-sent.
     pub request: StreamRetryRequest,
