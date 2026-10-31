@@ -151,9 +151,9 @@ fn only_listed_dynamic_tools_hold_their_cell() {
         (ToolName::plain("shell"), false),
     ];
     for (tool_name, expected) in cases {
-        assert_eq!(is_held_host_tool(&tools, &held, &tool_name), expected, "{tool_name}");
+        assert_eq!(is_listed_dynamic_tool(&tools, &held, &tool_name), expected, "{tool_name}");
     }
-    assert!(!is_held_host_tool(&tools, &[], &ToolName::plain("workers_status")));
+    assert!(!is_listed_dynamic_tool(&tools, &[], &ToolName::plain("workers_status")));
 }
 
 #[test]

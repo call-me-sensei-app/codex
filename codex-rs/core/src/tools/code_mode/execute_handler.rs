@@ -158,6 +158,12 @@ impl CodeModeExecuteHandler {
         // is produced by `handle_runtime_response` and later linked through
         // `CodeCell.output_item_ids` in the reduced trace.
         code_cell_trace.record_initial_response(&response);
+        // Taken before the dispatch below finishes and forgets them.
+        let tool_images = exec
+            .session
+            .services
+            .code_mode_service
+            .take_tool_images(&cell_id, &exec.turn);
         // Yielded cells keep running, so terminal lifecycle is only emitted
         // here when the first response also ended the runtime.
         if !matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
@@ -186,6 +192,7 @@ impl CodeModeExecuteHandler {
             args.max_output_tokens,
             wall_time,
             exec.turn.config.code_mode.experimental_show_cell_overhead,
+            tool_images,
         ))
     }
 }

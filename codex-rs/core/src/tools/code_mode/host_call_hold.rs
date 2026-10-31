@@ -84,20 +84,25 @@ impl Drop for PendingHostCall {
     }
 }
 
-/// Whether a call to `tool_name` holds its cell: one of the turn's dynamic tools (which the
-/// app-server client answers) that the client listed in `held` by the name it declared the tool
+/// Whether `tool_name` is one of the turn's dynamic tools (which the app-server client answers)
+/// that the client listed in `listed` (the config's `code_mode_hold_dynamic_tools` for a hold,
+/// `code_mode_forward_dynamic_tool_images` for image delivery) by the name it declared the tool
 /// with (`render`, in whatever namespace, deferred or not), by the name code mode gives it
 /// (`scene__render`), or by the identifier the model calls (`tools.render_preview` for a tool
-/// named `render-preview`).
-pub(super) fn is_held_host_tool(
+/// named `render-preview`). A call to a listed tool for the hold holds its cell.
+pub(super) fn is_listed_dynamic_tool(
     dynamic_tools: &[DynamicToolSpec],
-    held: &[String],
+    listed: &[String],
     tool_name: &ToolName,
 ) -> bool {
+    if listed.is_empty() {
+        return false;
+    }
     let tool_name = tool_name.clone().with_default_namespace();
     let named = codex_tools::code_mode_name_for_tool_name(&tool_name);
     let called = codex_code_mode::normalize_code_mode_identifier(&named);
-    held.iter()
+    listed
+        .iter()
         .any(|name| *name == tool_name.name || *name == named || *name == called)
         && is_dynamic_tool(dynamic_tools, &tool_name)
 }
