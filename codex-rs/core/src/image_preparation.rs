@@ -6,6 +6,7 @@ use crate::context::ContextualUserFragment;
 use crate::context::ImageResizeNotice;
 use crate::context::ImageResizeNoticeSource;
 use crate::context::ResizedImage;
+use crate::model_input_images::record_prepared_image_source;
 use crate::original_image_detail::can_request_original_image_detail;
 use codex_analytics::ImageDetailSetting;
 use codex_analytics::ImagePreparationMetadata;
@@ -417,6 +418,10 @@ fn is_remote_image_url(image_url: &str) -> bool {
     })
 }
 
+fn data_url_payload(image_url: &str) -> Option<&str> {
+    image_url.split_once(',').map(|(_, payload)| payload)
+}
+
 fn is_data_url(image_url: &str) -> bool {
     image_url
         .get(.."data:".len())
@@ -447,6 +452,7 @@ async fn prepare_image(
     };
     preparation.analytics.push(prepared.metadata(origin));
     let resize = prepared.resize;
+    let prepared_bytes = Arc::clone(&prepared.encoded.bytes);
     let request = UploadRequest {
         thread_id: origin.thread_id.to_owned(),
         ephemeral: origin.ephemeral,
@@ -491,6 +497,16 @@ async fn prepare_image(
                     "{REPLAY_IMAGE_DATA_URL_PREFIX}{source_payload}"
                 )),
             });
+    }
+    // Remember the source of a re-encoded picture, so delivery reports still name the bytes the
+    // tool or user supplied. An unchanged base64 payload needs no entry (and no decoding).
+    let payload_unchanged = matches!(
+        &prepared_image,
+        ImageReference::Inline { image_url: prepared_url }
+            if data_url_payload(prepared_url) == data_url_payload(image_url)
+    );
+    if !payload_unchanged {
+        record_prepared_image_source(image_url, &prepared_bytes);
     }
     *image = prepared_image;
     Ok(resize)
