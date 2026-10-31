@@ -43,6 +43,9 @@ pub(crate) struct StepContext {
     pub(crate) mcp: Arc<McpBinding>,
     /// The finalized tool plan advertised and executed for this exact sampling request.
     pub(crate) tool_router: Arc<ToolRouter>,
+    /// The client's dynamic tools as this step declared them (the code-mode hold matches calls
+    /// against them by declared name, namespace or code-mode name).
+    pub(crate) dynamic_tools: Arc<[codex_protocol::dynamic_tools::DynamicToolSpec]>,
     /// The canonical AGENTS.md value observed with this environment snapshot.
     pub(crate) loaded_agents_md: Option<Arc<LoadedAgentsMd>>,
 }

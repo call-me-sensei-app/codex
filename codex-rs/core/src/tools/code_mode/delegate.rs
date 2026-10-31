@@ -338,7 +338,7 @@ impl CodeModeSessionDelegate for CodeModeCellDelegate {
                 Box::new(NestedToolDispatchTrace::new(self.broker.thread_id, call_id));
             // Pending until this call is answered or dropped: a yield meanwhile holds the cell.
             let _pending_host_call = is_held_host_tool(
-                &self.step_context.turn.dynamic_tools,
+                &self.step_context.dynamic_tools,
                 &self.step_context.turn.config.code_mode.hold_dynamic_tools,
                 &invocation.tool_name,
             )
