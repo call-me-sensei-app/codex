@@ -186,6 +186,7 @@ impl CodeModeService {
                     codex_code_mode::WaitRequest {
                         cell_id,
                         yield_time_ms: u64::try_from(period.as_millis()).unwrap_or(u64::MAX),
+                        max_output_tokens: None,
                     },
                     preempt.clone(),
                 )
