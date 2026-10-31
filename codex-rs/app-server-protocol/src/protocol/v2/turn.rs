@@ -595,6 +595,54 @@ pub struct TurnDiffUpdatedNotification {
     pub diff: String,
 }
 
+/// Notification that inline images reached the model for the first time in this thread's
+/// session: they were in the input of a model request the provider accepted (it answered with
+/// `response.created` or `response.completed`). Each image is reported once, the first time an
+/// accepted request carries it; a request that fails before either event reports nothing.
+/// It carries hashes only, never image bytes.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ModelInputImagesNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    /// The provider's response ID for the accepted request, when it sent one.
+    pub response_id: Option<String>,
+    pub images: Vec<ModelInputImage>,
+}
+
+/// One inline image in an accepted model request.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ModelInputImage {
+    /// ID of the conversation item carrying the image (a message or a tool call output).
+    pub item_id: Option<String>,
+    /// Call ID of the tool call output carrying the image; null for message images. In code
+    /// mode this is the `exec` call whose script forwarded the image.
+    pub call_id: Option<String>,
+    /// Position of the image in the item's content.
+    pub content_index: u32,
+    /// Lowercase hex SHA-256 of the image bytes the request carried.
+    pub sha256: String,
+    /// Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to
+    /// resize or convert it). Null when the request carried the received bytes unchanged, or
+    /// when this session did not prepare the image.
+    pub source_sha256: Option<String>,
+}
+
+impl From<codex_protocol::protocol::ModelInputImage> for ModelInputImage {
+    fn from(value: codex_protocol::protocol::ModelInputImage) -> Self {
+        Self {
+            item_id: value.item_id,
+            call_id: value.call_id,
+            content_index: value.content_index,
+            sha256: value.sha256,
+            source_sha256: value.source_sha256,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
