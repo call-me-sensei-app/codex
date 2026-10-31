@@ -140,52 +140,41 @@ of 2.
 
 Upstream has no equivalent.
 
-## The patch: proof that a picture reached the model (`turn/modelInputImages`)
+## The patch: a listed tool's images always reach the model
 
-Angelo returns pictures from its dynamic tools (renders, viewport captures). In code
-mode the model's script decides whether to forward one with `image()`, and a model
-request can fail before the provider accepts it, so nothing told Angelo which
-pictures the model actually received: it recorded Codex pictures as "unconfirmed",
-and the release grader could not grade visual answers on Codex.
+In code mode a dynamic tool's result reaches the script as one string, its text
+and image data URLs joined by "\n", and only a script that calls `image(url)`
+puts a picture in the model's input. Scripts lose pictures: across 2,165
+recorded Angelo rollouts, 38 pictures from 36 cells never reached the model,
+because `imgs.forEach(image)` throws on the index argument ("image detail must
+be a string when provided"), `text(view)` sends the base64 as text (about
+10k tokens a picture), or the script read only the JSON. Codex itself dropped
+nothing a script gave `image()`.
 
-* On the first `response.created` or `response.completed` of each sampling request
-  (the provider accepted it), core walks that request's input, the exact items
-  sent after image preparation and normalisation, and reports the inline images
-  no earlier accepted request carried: one `ModelInputImages` event, and the v2
-  notification `turn/modelInputImages` (always sent; no opt-in, no experimental
-  gate). A request that fails before either event reports nothing; its retry
-  reports the pictures once accepted.
-* Each image is named by the SHA-256 of the bytes sent, its item ID, the call ID of
-  the tool output carrying it (in code mode, the `exec` call) and its content
-  position. An image is reported once per session per carrier (call ID, else item
-  ID) and digest; an image that stays in history is not hashed again (digests are
-  memoized by carrier, position and data-URL length), so a request with no new
-  image costs a walk over its items.
-* When Codex re-encodes a picture (resized to the prompt-image limits, or a
-  format converted), image preparation remembers the source bytes' SHA-256 by the
-  prepared bytes' (a bounded, process-wide table of 4096 entries; the mapping is a
-  fact about content), and the event names it as `sourceSha256`, so the picture
-  still matches the bytes the tool returned. `null` means the request carried the
-  received bytes unchanged, or that this process did not prepare the picture (it
-  was prepared before an app-server restart).
-* The event is persisted in the rollout so offline graders can read it. It
-  carries hashes only, never image bytes.
-* Not reported: images sent as file references (`file_id`; the app-server's
-  attachment store keeps images inline), and compaction requests, which are not
-  sampling requests. After a resume the first accepted request reports the
-  pictures in the resumed history again: the record of what was reported lives in
-  the session.
-
-Example, as a v2 client receives it:
-
-```json
-{"method": "turn/modelInputImages",
- "params": {"threadId": "019a...", "turnId": "019a...", "responseId": "resp_68e...",
-            "images": [{"itemId": "ctco_019a...", "callId": "call_Qm3...",
-                        "contentIndex": 1,
-                        "sha256": "9f2c...e1",
-                        "sourceSha256": "41aa...07"}]}}
-```
+* The client lists the dynamic tools whose pictures must arrive, matched like
+  the hold list (by declared name in any namespace, deferred or not, by code-mode
+  name, or by the identifier the model calls):
+  `code_mode_forward_dynamic_tool_images = ["angelo_view"]` (top level; empty by
+  default, and with no list behaviour is exactly upstream's).
+* When a nested call to a listed tool completes, before the script sees the
+  result, core keeps the result's images for the cell
+  (`core/src/tools/code_mode/tool_images.rs`, bounded to 32 cells and forgotten
+  when the cell's dispatch finishes).
+* Every `exec` or `wait` response for the cell, a yield or the end, appends the
+  kept images the turn has not delivered yet (default detail when the tool gave
+  none, then the model's detail rules), before truncation, which keeps images.
+* Each turn remembers the SHA-256 of the bytes of every listed tool's picture it
+  delivered (`core/src/image_digest.rs`; the exact reference when it is not a
+  base64 data URL). A later `image()` of one of them is dropped, so the model
+  gets each picture once. A script that forwards in the same response is
+  unchanged byte for byte; one that forwards after a yield or from another
+  cell finds the picture already on the earlier response. Pictures that did not
+  come from a listed tool are never touched.
+* In the script's text, the data URL of a delivered picture becomes
+  `[image delivered]`; the rest of the text is unchanged byte for byte, and only
+  a data URL whose bytes hash to a delivered picture is replaced, so no content
+  is lost.
+* The code-mode host is unchanged.
 
 Upstream has no equivalent.
 
@@ -230,22 +219,28 @@ Upstream has no equivalent.
   held exec at once and an interrupt ends it. `config_tests.rs`
   (`load_config_resolves_code_mode_hold_dynamic_tools`): the key read from TOML.
 
-* `codex-rs/core/src/model_input_images_tests.rs`: once per carrier and digest, positions,
-  text-only input, items keyed by call ID or by their picture, per-session sets, the
-  source of a re-encoded picture, no entry for unchanged bytes, the bounded source
-  table, and data-URL decoding.
-* `codex-rs/core/tests/suite/model_input_images.rs` (the real code-mode host, a dynamic
-  tool returning a PNG): a forwarded picture is reported once after `response.created`;
-  a script that only does `text(r)` reports nothing; a resized picture's `sourceSha256`
-  is the returned PNG's hash; a request that fails before `response.created` reports
-  nothing and its successful retry reports once; a picture carried by two requests is
-  reported by the first only.
-* `codex-rs/app-server/tests/suite/v2/model_input_images.rs`: `turn/modelInputImages`
-  reaches a v2 client with the image's hash.
+* `codex-rs/core/src/tools/code_mode/tool_images_tests.rs` and
+  `codex-rs/core/src/image_digest_tests.rs`: appending, keeping a script's own
+  forward unchanged, dropping a repeat across responses and cells, other images
+  left alone, a new turn, the default detail, the placeholder (and that undoing
+  it gives back the text), the bounded store; digests of data URLs and other
+  references. `config_tests.rs`
+  (`load_config_resolves_code_mode_forward_dynamic_tool_images`): the key.
+* `codex-rs/core/tests/suite/code_mode_tool_images.rs` (the real code-mode host)
+  replays recorded Angelo exec cells (`code_mode_tool_images_replay.json`: each
+  cell's source and its tool calls' recorded answers, each distinct picture
+  replaced by a small distinct PNG, machine paths removed) through a fake model
+  and a fake client, with the image tools listed and with no list: every cell
+  that lost a picture (36; the replay loses the same ones without a list, and
+  with it each arrives once, the script's error stays and the text differs only
+  by the placeholder; a list naming another tool changes nothing), the 4
+  recorded cells that forwarded on a later `wait` (slow answers, short yields:
+  each picture once, on the first response after its answer), and 40 of the
+  1,328 cells that already forward (every 33rd by rollout path and line: the
+  same output item for item, no duplicate); plus a script forwarding after a
+  yield (the yield carries the pictures, the later forward is dropped).
 
-Run them with `RUST_MIN_STACK=8388608`, as upstream CI does. The code-mode suites need
-the `codex-code-mode-host` binary: build it, or point `CARGO_BIN_EXE_codex_code_mode_host`
-at the upstream release's host.
+Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
 
 ## Building
 
@@ -271,7 +266,7 @@ works unchanged; building it here also needs the prebuilt V8 archive that the
 When upstream ships equivalents, Angelo switches back to the upstream Codex
 CLI and this branch is no longer maintained. Until then, check each new
 release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`,
-the `responses_request_compression` function in `codex-rs/core/src/client.rs`,
+the `responses_request_compression` function in `codex-rs/core/src/client.rs`, and
 whether a yield in `codex-rs/core/src/tools/code_mode/` still reaches the model
-while a dynamic tool call is unanswered, and whether the app-server protocol has a
-notification that reports the images a model request carried.
+while a dynamic tool call is unanswered, and whether a nested tool's images
+reach the model without the script calling `image()`.
