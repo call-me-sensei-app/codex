@@ -1588,6 +1588,10 @@ pub enum EventMsg {
     /// Backend recommends additional account verification for this turn.
     ModelVerification(ModelVerificationEvent),
 
+    /// Inline images that reached the model for the first time in this session: they were in
+    /// the input of a sampling request the provider accepted.
+    ModelInputImages(ModelInputImagesEvent),
+
     /// Backend moderation metadata intended for first-party turn presentation.
     TurnModerationMetadata(TurnModerationMetadataEvent),
 
@@ -2413,6 +2417,34 @@ pub enum ModelVerification {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
 pub struct ModelVerificationEvent {
     pub verifications: Vec<ModelVerification>,
+}
+
+/// Inline images newly in the input of a sampling request the provider accepted (it answered
+/// with `response.created` or `response.completed`). Each image is reported once per session,
+/// the first time an accepted request carries it; a request that fails before either event
+/// reports nothing.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct ModelInputImagesEvent {
+    /// The provider's response ID for the accepted request, when it sent one.
+    pub response_id: Option<String>,
+    pub images: Vec<ModelInputImage>,
+}
+
+/// One inline image in an accepted sampling request.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct ModelInputImage {
+    /// ID of the conversation item carrying the image (a message or a tool call output).
+    pub item_id: Option<String>,
+    /// Call ID of the tool call output carrying the image; absent for message images.
+    pub call_id: Option<String>,
+    /// Position of the image in the item's content.
+    pub content_index: u32,
+    /// Lowercase hex SHA-256 of the image bytes the request carried.
+    pub sha256: String,
+    /// Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to
+    /// resize or convert it). Absent when the request carried the received bytes unchanged, or
+    /// when this session did not prepare the image.
+    pub source_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
