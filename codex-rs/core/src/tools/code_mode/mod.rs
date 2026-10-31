@@ -1,12 +1,13 @@
 mod cell_sources;
 mod delegate;
 mod execute_handler;
-mod host_call_hold;
 pub(crate) mod execute_spec;
+mod host_call_hold;
 mod output;
 mod response_adapter;
 mod telemetry;
 mod tool_definitions;
+mod tool_images;
 mod wait_handler;
 pub(crate) mod wait_spec;
 
@@ -59,6 +60,8 @@ pub(crate) use execute_handler::CodeModeExecuteHandler;
 use output::CodeModeToolOutput;
 use response_adapter::into_function_call_output_content_items;
 pub(crate) use tool_definitions::prepare_code_mode_tool_definitions;
+use tool_images::ToolImageDelivery;
+use tool_images::ToolImages;
 pub(crate) use wait_handler::CodeModeWaitHandler;
 
 pub(crate) const PUBLIC_TOOL_NAME: &str = codex_code_mode::PUBLIC_TOOL_NAME;
@@ -85,6 +88,7 @@ pub(crate) struct CodeModeService {
     shutdown_token: CancellationToken,
     unavailable_warning_emitted: AtomicBool,
     cell_sources: CellSources,
+    tool_images: ToolImages,
 }
 
 impl CodeModeService {
@@ -105,6 +109,7 @@ impl CodeModeService {
             shutdown_token: CancellationToken::new(),
             unavailable_warning_emitted: AtomicBool::new(false),
             cell_sources: CellSources::default(),
+            tool_images: ToolImages::default(),
         }
     }
 
@@ -252,6 +257,19 @@ impl CodeModeService {
     pub(crate) fn finish_cell_dispatch(&self, cell_id: &CellId) {
         self.dispatch_broker.close_cell(cell_id);
         self.cell_sources.forget(cell_id);
+        self.tool_images.forget(cell_id);
+    }
+
+    /// The images listed dynamic tools returned to the cell since its last response, to add to the
+    /// response being built (`tool_images`). None when the turn lists no tool: the response stays
+    /// exactly as the host produced it. Taken before the cell's dispatch finishes and forgets them.
+    pub(crate) fn take_tool_images<'a>(
+        &'a self,
+        cell_id: &CellId,
+        turn: &'a TurnContext,
+    ) -> Option<ToolImageDelivery<'a>> {
+        (!turn.config.code_mode.forward_dynamic_tool_images.is_empty())
+            .then(|| self.tool_images.take(cell_id, turn.sub_id.as_str()))
     }
 
     /// Keeps a running cell's source so an error reported later through `wait` can show where
@@ -316,6 +334,7 @@ fn handle_runtime_response(
     max_output_tokens: Option<usize>,
     wall_time: Duration,
     experimental_show_cell_overhead: bool,
+    tool_images: Option<ToolImageDelivery<'_>>,
 ) -> CodeModeToolOutput {
     let script_status = format_script_status(&response);
     let supports_original = can_request_original_image_detail(model_info);
@@ -333,6 +352,10 @@ fn handle_runtime_response(
         } => (content_items, error_text),
     };
     let mut content_items = into_function_call_output_content_items(content_items);
+    if let Some(tool_images) = tool_images {
+        // Before truncation, which keeps images; detail is sanitized for them too.
+        tool_images.apply(&mut content_items);
+    }
     sanitize_image_detail_items(supports_original, &mut content_items);
     let success = error_text.is_none();
     if let Some(error_text) = error_text {
@@ -402,6 +425,17 @@ fn submit_nested_tool(
     let thread_id = session.thread_id;
     let turn_id = step_context.turn.sub_id.clone();
     let tool_name = tool_name.with_default_namespace();
+    // A listed dynamic tool's images are kept for the cell's next response (`tool_images`).
+    let captures_images = host_call_hold::is_listed_dynamic_tool(
+        &step_context.turn.dynamic_tools,
+        &step_context
+            .turn
+            .config
+            .code_mode
+            .forward_dynamic_tool_images,
+        &tool_name,
+    )
+    .then(|| (Arc::clone(&session), cell_id.clone()));
     // A cell can outlive a turn; the broker records arrival before a dispatching turn is known.
     tracing::event!(
         name: "codex.code_mode.nested_tool_dispatched",
@@ -462,7 +496,19 @@ fn submit_nested_tool(
         cancellation_token,
         Arc::default(),
     );
-    Ok(async move { Ok(result.await?.code_mode_result()) })
+    Ok(async move {
+        let result = result.await?;
+        // Captured before the script sees the result, so any response it leads to carries them.
+        if let Some((session, cell_id)) = captures_images {
+            session.services.code_mode_service.tool_images.capture(
+                &cell_id,
+                result
+                    .result
+                    .to_response_item(&result.call_id, &result.payload),
+            );
+        }
+        Ok(result.code_mode_result())
+    })
 }
 
 fn build_nested_tool_payload(
