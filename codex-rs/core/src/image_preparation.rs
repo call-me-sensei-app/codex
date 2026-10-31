@@ -3,6 +3,7 @@ use crate::context::ContextualUserFragment;
 use crate::context::ImageResizeNotice;
 use crate::context::ImageResizeNoticeSource;
 use crate::context::ResizedImage;
+use crate::model_input_images::record_prepared_image_source;
 use crate::original_image_detail::can_request_original_image_detail;
 use codex_analytics::ImageDetailSetting;
 use codex_analytics::ImagePreparationMetadata;
@@ -26,6 +27,7 @@ use codex_utils_image::ImageProcessingError;
 use codex_utils_image::PromptImageMode;
 use codex_utils_image::data_url_from_bytes;
 use codex_utils_image::load_data_url_for_prompt;
+use std::sync::Arc;
 use tracing::warn;
 
 pub(crate) const IMAGE_PROCESSING_ERROR_PLACEHOLDER: &str =
@@ -341,6 +343,10 @@ fn is_remote_image_url(image_url: &str) -> bool {
     })
 }
 
+fn data_url_payload(image_url: &str) -> Option<&str> {
+    image_url.split_once(',').map(|(_, payload)| payload)
+}
+
 fn is_data_url(image_url: &str) -> bool {
     image_url
         .get(.."data:".len())
@@ -363,13 +369,14 @@ async fn prepare_image(
     };
     metadata.push(prepared.metadata(origin));
     let resize = prepared.resize;
+    let prepared_bytes = Arc::clone(&prepared.encoded.bytes);
     let request = UploadRequest {
         thread_id: origin.thread_id.to_owned(),
         ephemeral: origin.ephemeral,
         file_name: None,
         data: prepared.encoded.bytes.to_vec(),
     };
-    *image = match image_store.upload(request).await {
+    let prepared_image = match image_store.upload(request).await {
         Ok(UploadResult::Inline { bytes }) => ImageReference::Inline {
             image_url: data_url_from_bytes(&prepared.encoded.mime, &bytes),
         },
@@ -381,6 +388,17 @@ async fn prepare_image(
             }
         }
     };
+    // Remember the source of a re-encoded picture, so delivery reports still name the bytes the
+    // tool or user supplied. An unchanged base64 payload needs no entry (and no decoding).
+    let payload_unchanged = matches!(
+        &prepared_image,
+        ImageReference::Inline { image_url: prepared_url }
+            if data_url_payload(prepared_url) == data_url_payload(image_url)
+    );
+    if !payload_unchanged {
+        record_prepared_image_source(image_url, &prepared_bytes);
+    }
+    *image = prepared_image;
     Ok(resize)
 }
 

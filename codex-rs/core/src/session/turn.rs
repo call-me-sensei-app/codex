@@ -2212,6 +2212,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         | EventMsg::RealtimeConversationClosed(_)
         | EventMsg::ModelReroute(_)
         | EventMsg::ModelVerification(_)
+        | EventMsg::ModelInputImages(_)
         | EventMsg::TurnModerationMetadata(_)
         | EventMsg::SafetyBuffering(_)
         | EventMsg::ContextCompacted(_)
@@ -2710,6 +2711,9 @@ async fn try_run_sampling_request(
     let defer_streamed_turn_items_for_contributors =
         !sess.services.extensions.turn_item_contributors().is_empty();
     let mut active_item_is_streaming_to_client = false;
+    // The provider accepted this request once it reports `response.created` or
+    // `response.completed`; the first of them reports the request's new input images.
+    let mut input_images_reported = false;
     let receiving_span = trace_span!("receiving_stream");
     let outcome: CodexResult<SamplingRequestResult> = loop {
         let handle_responses = trace_span!(
@@ -2792,6 +2796,15 @@ async fn try_run_sampling_request(
 
         match event {
             ResponseEvent::Created { response_id } => {
+                if !std::mem::replace(&mut input_images_reported, true) {
+                    crate::model_input_images::report_accepted_request(
+                        &sess,
+                        &turn_context,
+                        &prompt.input,
+                        response_id.clone(),
+                    )
+                    .await;
+                }
                 if let Some(response_id) = response_id {
                     turn_context
                         .extension_data
@@ -3072,6 +3085,15 @@ async fn try_run_sampling_request(
                 usage_metadata,
                 end_turn,
             } => {
+                if !std::mem::replace(&mut input_images_reported, true) {
+                    crate::model_input_images::report_accepted_request(
+                        &sess,
+                        &turn_context,
+                        &prompt.input,
+                        Some(response_id.clone()),
+                    )
+                    .await;
+                }
                 sess.services
                     .analytics_events_client
                     .track_code_mode_tool_call(
