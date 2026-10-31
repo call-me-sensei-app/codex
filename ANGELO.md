@@ -1,64 +1,53 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.164.0`) is a minimal fork of
-[openai/codex](https://github.com/openai/codex) at tag `rust-v0.164.0`, the
+This branch (`angelo/rust-v0.163.0-hold`) is a minimal fork of
+[openai/codex](https://github.com/openai/codex) at tag `rust-v0.163.0`, the
 latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
 build of it and drives `codex app-server` over stdio. Angelo ships on the
 latest stable release: each new one gets a branch `angelo/<tag>` with these
-patches carried over. The previous base, `rust-v0.163.0`, is on
-`angelo/rust-v0.163.0-roots`.
+patches carried over. The previous base, `rust-v0.162.0-alpha.17.2`, is on
+`angelo/cache-affinity-key`.
 
-The fork carries three patches and will be retired as soon as upstream Codex
+The fork carries five patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
 ## The patch: `cacheAffinityKey`
 
 The ChatGPT backend reuses a cached prompt prefix by session affinity, not by
-identical bytes. A fresh `thread/start` routes its requests by its own thread
-ID, so its first request never reuses the prefix a previous thread with the
-same startup context already cached.
+identical bytes. A fresh `thread/start` sends its own thread ID as both
+`prompt_cache_key` and the `session-id` header, so its first request never
+reuses the prefix a previous thread with the same startup context already
+cached. Ephemeral prediction-mode forks (`thread/fork` with
+`experimentalPredictionMode`) send their parent's ID and do hit the cache, but
+they cannot be resumed after an app-server restart, need a billed warm-up turn,
+and depend on an experimental parameter.
 
-Since 0.164.0 (openai/codex#55587) codex-core has the policy this needs:
-`StartThreadOptions::prompt_cache_key` (`PromptCacheKey::SessionDerived`, the
-default; `Custom(key)`; or `Omit`), inherited by child agents, delegates and
-guardian reviews, and not persisted, so a host reapplies it on a cold resume.
-The app-server protocol does not expose it. This patch does, and nothing more:
+The patch adds an optional, experimental `cacheAffinityKey` (1-64 visible ASCII
+characters) to the app-server v2 `thread/start`, `thread/resume` and
+`thread/fork` params:
 
-* `thread/start`, `thread/resume` and `thread/fork` accept an optional,
-  experimental `cacheAffinityKey` (1-64 visible ASCII characters, validated
-  before the thread is looked up). It becomes `PromptCacheKey::Custom`: the
-  Responses `prompt_cache_key` and, below, the `session-id` header. The thread
-  ID stays the identity everywhere else: the `thread-id` header,
-  `client_metadata`, rollouts and telemetry.
-* A resume without a key routes by the thread's own ID: pass the key on every
-  `thread/resume` that should keep it. A key is ignored when the thread is
-  already loaded.
-* A fork without a key keeps the options it would have used (an ephemeral
-  prediction fork routes by its parent's ID, as upstream).
+* When set, it is sent as the Responses `prompt_cache_key` and the `session-id`
+  header. The thread ID stays the identity everywhere else: the `thread-id`
+  header, `client_metadata`, rollouts, telemetry and resume.
+* Durable threads persist it in the rollout's session metadata
+  (`SessionMeta.cache_affinity_key`), so `thread/resume` after a restart keeps
+  it. A key passed to `thread/resume` replaces it for that session and is not
+  written back.
+* An ephemeral fork without a key routes by its parent's key (or, as before, the
+  parent's ID). Subagents, guardian reviews and other internal sessions keep
+  their existing cache routing.
 * Without the field, behaviour is unchanged.
 
-The one line of core this patch changes: a root thread with a custom key also
-sends it as the `session-id` header (`ModelClient::responses_session_id`).
-Upstream keeps that header the thread's own session ID under every policy, but
-the ChatGPT backend routes cache affinity by the header (as the comment on that
-function says), so the body key alone does not reach a warm cache. Measured on
-2026-10-24 (this branch's base plus an opt-in switch for the header; Sol, a
-ChatGPT Pro account, a ~33-39k-token static prefix, each trial a fresh
-app-server process and a fresh thread): with the key in the body only, 1 of 15
-first requests reused the prefix, no better than without a key (2 of 15); with
-the key in the header too, 15 of 15 did (99.4-99.6% cached; 79% when Codex's
-own startup context changed between trials). Subagents, guardian reviews and
-other internal sessions keep their own session ID.
+The key travels in `ExtraConfig`, the thread-store's existing slot for extra
+per-thread configuration, so the plumbing stays small: the app-server sets it on
+the thread `Config`, session startup turns it into the model client's existing
+`prompt_cache_key` override, and the local thread store writes it to the
+session metadata.
 
 Upstream request: [openai/codex#21796](https://github.com/openai/codex/issues/21796).
 Upstream does not accept external pull requests (`docs/contributing.md`), so
 this fork contributes through that issue.
-
-The 0.163 fork persisted the key in the rollout's session metadata
-(`SessionMeta.cache_affinity_key`). This one does not, as upstream's policy
-does not: threads created by the 0.163 build resume without their key unless the
-host passes it.
 
 ## The patch: provider request compression
 
@@ -114,15 +103,92 @@ OpenAI's signed host unchanged, so the position is found on this side:
 Upstream has no equivalent; the position could come from the host itself once
 it reports V8's message location.
 
+## The patch: an exec cell waiting on a host tool stays open
+
+In code mode the host yields a still-running cell after its `yield_time_ms`,
+and the model then polls it with `wait`. Some dynamic tools are answered by the
+app-server client only after a wait of their own (Angelo's parallel-edit status
+call waits until a worker finishes; others wait for a job or a person). A yield
+while such an answer is outstanding gives the model nothing new and costs it
+`wait` requests:
+in one measured Angelo parallel-edit run, two of them (6.1 s, about 79k input
+tokens); in a direct check, a 45 s host tool cost 4 to 7 model requests instead
+of 2.
+
+* The client lists those tools in the config, by the name it declared each
+  tool with (in whatever namespace, deferred or not), by the name code mode
+  gives it (`scene__render`), or by the identifier the model calls:
+  `code_mode_hold_dynamic_tools = ["angelo_workers_status"]` (top level,
+  so a Codex without this patch ignores it; `-c` works too). Empty by default:
+  nothing changes unless a client lists a tool. Other dynamic tools keep
+  yielding, so the model keeps its chance to start other work while they run.
+* Core counts each cell's unanswered calls to listed dynamic tools (a guard in
+  the nested-call delegate, `host_call_hold.rs`).
+* When exec or wait gets a timer yield for a cell with one pending, core waits
+  on the cell again instead of returning. It returns when the cell finishes, a
+  wait brings new output, the cell yields with no host call pending, the step is
+  preempted, a wait fails or the cell is missing, or after 35 minutes (core puts
+  no timeout on a dynamic tool call; this sits above the longest wait a client is
+  expected to hold a call for). Every wait's output comes back in that one
+  result.
+* Never held: a yield the script asks for (`yield_control()`, which returns well
+  before the yield time), a step steering cannot preempt (no instant-interrupt
+  token), built-in tools (shell, MCP, web search) and cells with no host call
+  pending. Each wait while holding lasts at least 1 s, so a zero yield time does
+  not poll in a loop.
+* The code-mode host is unchanged.
+
+Upstream has no equivalent.
+
+## The patch: a listed tool's images always reach the model
+
+In code mode a dynamic tool's result reaches the script as one string, its text
+and image data URLs joined by "\n", and only a script that calls `image(url)`
+puts a picture in the model's input. Scripts lose pictures: across 2,165
+recorded Angelo rollouts, 38 pictures from 36 cells never reached the model,
+because `imgs.forEach(image)` throws on the index argument ("image detail must
+be a string when provided"), `text(view)` sends the base64 as text (about
+10k tokens a picture), or the script read only the JSON. Codex itself dropped
+nothing a script gave `image()`.
+
+* The client lists the dynamic tools whose pictures must arrive, matched like
+  the hold list (by declared name in any namespace, deferred or not, by code-mode
+  name, or by the identifier the model calls):
+  `code_mode_forward_dynamic_tool_images = ["angelo_view"]` (top level; empty by
+  default, and with no list behaviour is exactly upstream's).
+* When a nested call to a listed tool completes, before the script sees the
+  result, core keeps the result's images for the cell
+  (`core/src/tools/code_mode/tool_images.rs`, bounded to 32 cells and forgotten
+  when the cell's dispatch finishes).
+* Every `exec` or `wait` response for the cell, a yield or the end, appends the
+  kept images the turn has not delivered yet (default detail when the tool gave
+  none, then the model's detail rules), before truncation, which keeps images.
+* Each turn remembers the SHA-256 of the bytes of every listed tool's picture it
+  delivered (`core/src/image_digest.rs`; the exact reference when it is not a
+  base64 data URL). A later `image()` of one of them is dropped, so the model
+  gets each picture once. A script that forwards in the same response is
+  unchanged byte for byte; one that forwards after a yield or from another
+  cell finds the picture already on the earlier response. Pictures that did not
+  come from a listed tool are never touched.
+* In the script's text, the data URL of a delivered picture becomes
+  `[image delivered]`; the rest of the text is unchanged byte for byte, and only
+  a data URL whose bytes hash to a delivered picture is replaced, so no content
+  is lost.
+* The code-mode host is unchanged.
+
+Upstream has no equivalent.
+
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
-  routing on start (legacy and paginated history), on resume after app-server
-  restarts with, without and with another key, forks, validation of all three
-  requests against an unknown thread, and the experimental-API gate.
-* `codex-rs/core/tests/suite/prompt_cache_key.rs`
-  (`prompt_cache_key_policy_applies_across_turns`): upstream's test of the three
-  policies, with the `session-id` header expected to be the custom key.
+  routing on start (legacy and paginated history), persistence and replacement
+  across app-server restarts, forks, validation and the experimental-API gate.
+* `codex-rs/core/src/session/tests.rs`
+  (`cache_affinity_key_routes_root_and_ephemeral_fork_requests`): request body
+  and headers of a keyed root thread, the persisted session metadata, and the
+  routing of ephemeral and durable forks made without a key.
+
 * `codex-rs/model-provider-info/src/model_provider_info_tests.rs`
   (`test_deserialize_request_compression_capability`,
   `responses_request_compression_follows_declared_capability`): the setting and
@@ -131,6 +197,7 @@ it reports V8's message location.
   (`request_body_is_zstd_compressed_for_custom_provider_that_declares_it`,
   `request_body_is_not_compressed_for_custom_provider_without_declaration`): the
   bytes a custom provider receives.
+
 * `codex-rs/code-mode-diagnostics/src/tests.rs`: unclosed parens, brackets and
   blocks, a missing comma, a bad arrow function, unterminated strings and
   templates, a template substitution, multi-line cells, runtime errors from the
@@ -138,6 +205,40 @@ it reports V8's message location.
   UTF-16 columns, long lines, tabs, CRLF, and errors left alone.
 * `codex-rs/core/src/tools/code_mode/cell_sources_tests.rs`: the annotated error
   text, the pragma offset and the bounded per-cell store.
+
+* `codex-rs/core/src/tools/code_mode/host_call_hold_tests.rs`: which tools hold
+  (only listed dynamic tools), the pending count, holding, release on an answer, on new output,
+  on an early (script-asked) yield, without a preempt token, on preemption, at
+  the ceiling and on failed waits, the 1 s floor, and merging.
+* `codex-rs/core/tests/suite/code_mode_host_call_hold.rs` (the real code-mode
+  host): a dynamic tool answering after 1.5 s against a 200 ms yield returns one
+  finished exec output, also for a namespaced tool listed by its own name; an
+  unlisted slow dynamic tool, and no list at all, still
+  yield; a cell with no host call pending still yields; a cell calling
+  `yield_control()` with a host call pending yields at once; a steer releases a
+  held exec at once and an interrupt ends it. `config_tests.rs`
+  (`load_config_resolves_code_mode_hold_dynamic_tools`): the key read from TOML.
+
+* `codex-rs/core/src/tools/code_mode/tool_images_tests.rs` and
+  `codex-rs/core/src/image_digest_tests.rs`: appending, keeping a script's own
+  forward unchanged, dropping a repeat across responses and cells, other images
+  left alone, a new turn, the default detail, the placeholder (and that undoing
+  it gives back the text), the bounded store; digests of data URLs and other
+  references. `config_tests.rs`
+  (`load_config_resolves_code_mode_forward_dynamic_tool_images`): the key.
+* `codex-rs/core/tests/suite/code_mode_tool_images.rs` (the real code-mode host)
+  replays recorded Angelo exec cells (`code_mode_tool_images_replay.json`: each
+  cell's source and its tool calls' recorded answers, each distinct picture
+  replaced by a small distinct PNG, machine paths removed) through a fake model
+  and a fake client, with the image tools listed and with no list: every cell
+  that lost a picture (36; the replay loses the same ones without a list, and
+  with it each arrives once, the script's error stays and the text differs only
+  by the placeholder; a list naming another tool changes nothing), the 4
+  recorded cells that forwarded on a later `wait` (slow answers, short yields:
+  each picture once, on the first response after its answer), and 40 of the
+  1,328 cells that already forward (every 33rd by rollout path and line: the
+  same output item for item, no duplicate); plus a script forwarding after a
+  yield (the yield carries the pictures, the later forward is dropped).
 
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
 
@@ -164,7 +265,8 @@ works unchanged; building it here also needs the prebuilt V8 archive that the
 
 When upstream ships equivalents, Angelo switches back to the upstream Codex
 CLI and this branch is no longer maintained. Until then, check each new
-release for them: `git grep -n -i "prompt_cache_key\|cacheAffinityKey" <tag> -- codex-rs/app-server-protocol codex-rs/app-server/src`,
-whether a custom key also sets the `session-id` header
-(`responses_session_id` in `codex-rs/core/src/client.rs`),
-and the `responses_request_compression` function in `codex-rs/core/src/client.rs`.
+release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`,
+the `responses_request_compression` function in `codex-rs/core/src/client.rs`, and
+whether a yield in `codex-rs/core/src/tools/code_mode/` still reaches the model
+while a dynamic tool call is unanswered, and whether a nested tool's images
+reach the model without the script calling `image()`.
