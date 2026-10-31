@@ -518,6 +518,11 @@ pub struct ConfigToml {
     /// code-mode cell is kept open past its yield time instead of yielding to the model.
     pub code_mode_hold_dynamic_tools: Option<Vec<String>>,
 
+    /// Dynamic tools whose images always reach the model in code mode. A script gets a tool's
+    /// result as text and forwards its pictures with `image()`; the pictures a listed tool returns
+    /// are also added to the cell's output when the script did not forward them, once per turn.
+    pub code_mode_forward_dynamic_tool_images: Option<Vec<String>>,
+
     /// Suppress warnings about unstable (under development) features.
     pub suppress_unstable_features_warning: Option<bool>,
 

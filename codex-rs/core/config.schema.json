@@ -7843,6 +7843,13 @@
       ],
       "description": "Cloud-owned feature settings."
     },
+    "code_mode_forward_dynamic_tool_images": {
+      "description": "Dynamic tools whose images always reach the model in code mode. A script gets a tool's result as text and forwards its pictures with `image()`; the pictures a listed tool returns are also added to the cell's output when the script did not forward them, once per turn.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "code_mode_hold_dynamic_tools": {
       "description": "Dynamic tools, by the exact name the model calls them, whose calls wait for something on the client's side (a background job, a person). While such a call is unanswered, a code-mode cell is kept open past its yield time instead of yielding to the model.",
       "items": {

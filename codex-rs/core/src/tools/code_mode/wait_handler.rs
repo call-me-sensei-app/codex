@@ -171,6 +171,7 @@ impl CodeModeWaitHandler {
                     outcome => outcome,
                 };
                 let mut cell_source = None;
+                let mut tool_images = None;
                 if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
                     let runtime_cell_id = match response {
                         RuntimeResponse::Yielded { cell_id, .. }
@@ -189,6 +190,11 @@ impl CodeModeWaitHandler {
                         .services
                         .code_mode_service
                         .cell_source(runtime_cell_id);
+                    tool_images = exec
+                        .session
+                        .services
+                        .code_mode_service
+                        .take_tool_images(runtime_cell_id, &exec.turn);
                     if !matches!(response, RuntimeResponse::Yielded { .. }) {
                         telemetry.record_cell_timing(
                             runtime_cell_id,
@@ -239,6 +245,7 @@ impl CodeModeWaitHandler {
                     exec.session.services.code_mode_service.output_truncation(),
                     wall_time,
                     exec.turn.config.code_mode.experimental_show_cell_overhead,
+                    tool_images,
                 )))
             }
             _ => Err(FunctionCallError::RespondToModel(format!(
