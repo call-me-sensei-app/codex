@@ -1273,6 +1273,9 @@ pub struct CodeModeConfig {
     pub direct_only_tool_namespaces: Vec<String>,
     /// Dynamic tools whose unanswered calls keep a code-mode cell open past its yield time.
     pub hold_dynamic_tools: Vec<String>,
+    /// Dynamic tools whose images are added to a code-mode cell's output when its script did not
+    /// forward them.
+    pub forward_dynamic_tool_images: Vec<String>,
     /// Keep code mode fail-closed when the standalone host is unavailable.
     pub disable_in_process_fallback: bool,
     pub heartbeat_interval_s: u32,
@@ -1287,6 +1290,7 @@ impl Default for CodeModeConfig {
             excluded_tool_namespaces: Vec::new(),
             direct_only_tool_namespaces: Vec::new(),
             hold_dynamic_tools: Vec::new(),
+            forward_dynamic_tool_images: Vec::new(),
             disable_in_process_fallback: false,
             heartbeat_interval_s: 0,
         }
@@ -2922,6 +2926,10 @@ fn resolve_code_mode_config(config_toml: &ConfigToml) -> CodeModeConfig {
             .unwrap_or_default(),
         hold_dynamic_tools: config_toml
             .code_mode_hold_dynamic_tools
+            .clone()
+            .unwrap_or_default(),
+        forward_dynamic_tool_images: config_toml
+            .code_mode_forward_dynamic_tool_images
             .clone()
             .unwrap_or_default(),
         disable_in_process_fallback: host
