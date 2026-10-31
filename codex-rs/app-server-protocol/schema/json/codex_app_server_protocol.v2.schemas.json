@@ -12708,6 +12708,79 @@
       ],
       "type": "object"
     },
+    "ModelInputImage": {
+      "description": "One inline image in an accepted model request.",
+      "properties": {
+        "callId": {
+          "description": "Call ID of the tool call output carrying the image; null for message images. In code mode this is the `exec` call whose script forwarded the image.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contentIndex": {
+          "description": "Position of the image in the item's content.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "itemId": {
+          "description": "ID of the conversation item carrying the image (a message or a tool call output).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "description": "Lowercase hex SHA-256 of the image bytes the request carried.",
+          "type": "string"
+        },
+        "sourceSha256": {
+          "description": "Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to resize or convert it). Null when the request carried the received bytes unchanged, or when this session did not prepare the image.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "contentIndex",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "ModelInputImagesNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Notification that inline images reached the model for the first time in this thread's session: they were in the input of a model request the provider accepted (it answered with `response.created` or `response.completed`). Each image is reported once, the first time an accepted request carries it; a request that fails before either event reports nothing. It carries hashes only, never image bytes.",
+      "properties": {
+        "images": {
+          "items": {
+            "$ref": "#/definitions/ModelInputImage"
+          },
+          "type": "array"
+        },
+        "responseId": {
+          "description": "The provider's response ID for the accepted request, when it sent one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "images",
+        "threadId",
+        "turnId"
+      ],
+      "title": "ModelInputImagesNotification",
+      "type": "object"
+    },
     "ModelListParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
@@ -18549,6 +18622,26 @@
             "params"
           ],
           "title": "Turn/plan/updatedNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "turn/modelInputImages"
+              ],
+              "title": "Turn/modelInputImagesNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ModelInputImagesNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Turn/modelInputImagesNotification",
           "type": "object"
         },
         {
