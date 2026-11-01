@@ -31,6 +31,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::CodeModeConfig;
 use crate::function_tool::FunctionCallError;
+use crate::image_preparation::ImagePreparationMode;
+use crate::image_preparation::unified_image_budget_enabled;
 use crate::original_image_detail::can_request_original_image_detail;
 use crate::original_image_detail::sanitize_original_image_detail as sanitize_image_detail_items;
 use crate::session::session::Session;
@@ -45,6 +47,8 @@ use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
 use crate::unified_exec::resolve_max_tokens;
+use codex_protocol::openai_models::InputModality;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_audio_token_count;
@@ -61,6 +65,8 @@ pub(crate) use execute_handler::CodeModeExecuteHandler;
 use output::CodeModeToolOutput;
 use response_adapter::into_function_call_output_content_items;
 pub(crate) use tool_definitions::prepare_code_mode_tool_definitions;
+use tool_images::DeliveryContext;
+use tool_images::ImageAcceptance;
 use tool_images::ToolImageDelivery;
 use tool_images::ToolImages;
 pub(crate) use wait_handler::CodeModeWaitHandler;
@@ -261,15 +267,36 @@ impl CodeModeService {
     }
 
     /// The images listed dynamic tools returned to the cell since its last response, to add to the
-    /// response being built (`tool_images`). None when the turn lists no tool: the response stays
-    /// exactly as the host produced it. Taken before the cell's dispatch finishes and forgets them.
-    pub(crate) fn take_tool_images<'a>(
+    /// response being built (`tool_images`). None when the turn lists no tool or the model takes no
+    /// image input: the response stays exactly as the host produced it. Taken before the cell's
+    /// dispatch finishes and forgets them.
+    pub(crate) async fn take_tool_images<'a>(
         &'a self,
         cell_id: &CellId,
+        session: &Session,
         turn: &'a TurnContext,
+        model_info: &ModelInfo,
     ) -> Option<ToolImageDelivery<'a>> {
-        (!turn.config.code_mode.forward_dynamic_tool_images.is_empty())
-            .then(|| self.tool_images.take(cell_id, turn.sub_id.as_str()))
+        if turn.config.code_mode.forward_dynamic_tool_images.is_empty() {
+            return None;
+        }
+        if !model_info.input_modalities.contains(&InputModality::Image) {
+            self.tool_images.forget(cell_id);
+            return None;
+        }
+        let context = DeliveryContext {
+            turn_id: turn.sub_id.as_str(),
+            history_version: session.history_version().await,
+            acceptance: ImageAcceptance {
+                mode: if unified_image_budget_enabled(&turn.config.features, model_info) {
+                    ImagePreparationMode::UnifiedBudget
+                } else {
+                    ImagePreparationMode::DetailBased
+                },
+                supports_original_detail: can_request_original_image_detail(model_info),
+            },
+        };
+        Some(self.tool_images.take(cell_id, context))
     }
 
     /// Keeps a running cell's source so an error reported later through `wait` can show where

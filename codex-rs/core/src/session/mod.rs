@@ -4717,6 +4717,11 @@ impl Session {
         true
     }
 
+    /// The history's version, bumped whenever history is rewritten (compaction, rollback).
+    pub(crate) async fn history_version(&self) -> u64 {
+        self.state.lock().await.history.history_version()
+    }
+
     pub(crate) async fn clone_history(&self) -> ContextManager {
         let state = self.state.lock().await;
         state.clone_history()

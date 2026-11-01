@@ -188,7 +188,13 @@ impl CodeModeWaitHandler {
                         .session
                         .services
                         .code_mode_service
-                        .take_tool_images(runtime_cell_id, &exec.turn);
+                        .take_tool_images(
+                            runtime_cell_id,
+                            &exec.session,
+                            &exec.turn,
+                            &step_context.settings.model_info,
+                        )
+                        .await;
                     if !matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
                         exec.session
                             .services

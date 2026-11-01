@@ -38,6 +38,7 @@ use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
 use codex_protocol::dynamic_tools::DynamicToolResponse;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
@@ -359,6 +360,22 @@ async fn replay(
     listed: Option<Vec<String>>,
     timing: Timing,
 ) -> Result<Replay> {
+    replay_on(case, images, listed, timing, ModelInput::TextAndImages).await
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelInput {
+    TextAndImages,
+    TextOnly,
+}
+
+async fn replay_on(
+    case: &Case,
+    images: &[String],
+    listed: Option<Vec<String>>,
+    timing: Timing,
+    model_input: ModelInput,
+) -> Result<Replay> {
     let server = MockServer::start().await;
     let requests = Arc::new(Mutex::new(Vec::new()));
     Mock::given(method("POST"))
@@ -371,8 +388,11 @@ async fn replay(
         .mount(&server)
         .await;
     let mut builder = test_codex()
-        .with_model_info_override("gpt-5.5", |model_info| {
+        .with_model_info_override("gpt-5.5", move |model_info| {
             model_info.tool_mode = Some(ToolMode::CodeMode);
+            if model_input == ModelInput::TextOnly {
+                model_info.input_modalities = vec![InputModality::Text];
+            }
         })
         .with_config(move |config| {
             config
@@ -803,5 +823,68 @@ async fn a_forward_after_a_yield_is_not_sent_twice() -> Result<()> {
             .last()
             .map(|output| output.normalized(true, &[]))
     );
+    Ok(())
+}
+
+/// A model without image input: listing the tool changes nothing, not even the script's text (no
+/// placeholder claims a picture was delivered).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_model_without_image_input_is_unchanged() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let fixture = fixture();
+    let case = Case {
+        name: "text-only model".to_string(),
+        group: "synthetic".to_string(),
+        source: "const r = await tools.render_view({});\ntext(r);\n".to_string(),
+        tools: vec![ToolRef {
+            namespace: None,
+            tool: "render_view".to_string(),
+        }],
+        listed: vec!["render_view".to_string()],
+        calls: vec![Call {
+            namespace: None,
+            tool: "render_view".to_string(),
+            arguments: serde_json::json!({}),
+            success: true,
+            content: vec![
+                Content {
+                    text: Some("{\"success\":true}".to_string()),
+                    image: None,
+                },
+                Content {
+                    text: None,
+                    image: Some(0),
+                },
+            ],
+        }],
+        image_count: 1,
+        recorded_responses: Vec::new(),
+    };
+    let timing = Timing {
+        yield_ms: None,
+        slow_answer: Duration::ZERO,
+    };
+    let outputs = |replay: Replay| {
+        replay
+            .outputs
+            .iter()
+            .map(|output| output.normalized(false, &[]))
+            .collect::<Vec<_>>()
+    };
+    let upstream = replay_on(&case, &fixture.images, None, timing, ModelInput::TextOnly).await?;
+    let listed = replay_on(
+        &case,
+        &fixture.images,
+        Some(case.listed.clone()),
+        timing,
+        ModelInput::TextOnly,
+    )
+    .await?;
+    let listed = outputs(listed);
+    assert!(
+        !serde_json::to_string(&listed)?.contains("[image delivered]"),
+        "{listed:?}"
+    );
+    assert_eq!(listed, outputs(upstream));
     Ok(())
 }

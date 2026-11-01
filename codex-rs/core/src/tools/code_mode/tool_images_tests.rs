@@ -50,13 +50,43 @@ fn as_script_string(images: &[&str]) -> String {
         .join("\n")
 }
 
+/// A model whose image preparation keeps every inline data URL at any detail.
+const ACCEPTS_ALL: ImageAcceptance = ImageAcceptance {
+    mode: ImagePreparationMode::UnifiedBudget,
+    supports_original_detail: true,
+};
+
+/// A model that refuses detail `low` and may or may not take detail `original`.
+fn detail_based(supports_original_detail: bool) -> ImageAcceptance {
+    ImageAcceptance {
+        mode: ImagePreparationMode::DetailBased,
+        supports_original_detail,
+    }
+}
+
 fn respond(
     store: &ToolImages,
     cell_id: &str,
     turn_id: &str,
+    items: Vec<FunctionCallOutputContentItem>,
+) -> Vec<FunctionCallOutputContentItem> {
+    respond_with(store, cell_id, turn_id, 0, ACCEPTS_ALL, items)
+}
+
+fn respond_with(
+    store: &ToolImages,
+    cell_id: &str,
+    turn_id: &str,
+    history_version: u64,
+    acceptance: ImageAcceptance,
     mut items: Vec<FunctionCallOutputContentItem>,
 ) -> Vec<FunctionCallOutputContentItem> {
-    store.take(&cell(cell_id), turn_id).apply(&mut items);
+    let context = DeliveryContext {
+        turn_id,
+        history_version,
+        acceptance,
+    };
+    store.take(&cell(cell_id), context).apply(&mut items);
     items
 }
 
@@ -144,7 +174,7 @@ fn images_not_from_a_listed_tool_are_never_touched() {
     // After a listed tool's image is delivered, other images still pass, repeats included.
     store.capture(&cell("1"), tool_result(&[RED]));
     assert_eq!(
-        respond(&store, "1", "turn", items.clone()),
+        respond(&store, "1", "turn", items),
         vec![
             image(BLUE, None),
             image(BLUE, None),
@@ -239,17 +269,17 @@ fn other_data_urls_in_text_stay() {
         "no url at all".to_string(),
     ] {
         assert_eq!(
-            replace_delivered_data_urls(&unchanged, &delivered),
+            replace_delivered_data_urls(&unchanged, |digest| delivered.contains(digest)),
             None,
             "{unchanged}"
         );
     }
     let mixed = format!("a {RED} b {BLUE} c {RED}");
     assert_eq!(
-        replace_delivered_data_urls(&mixed, &delivered),
+        replace_delivered_data_urls(&mixed, |digest| delivered.contains(digest)),
         Some(format!("a [image delivered] b {BLUE} c [image delivered]"))
     );
-    assert_eq!(replace_delivered_data_urls(&mixed, &HashSet::new()), None);
+    assert_eq!(replace_delivered_data_urls(&mixed, |_| false), None);
 }
 
 #[test]
@@ -263,7 +293,8 @@ fn placeholders_only_differ_from_the_text_at_the_exact_data_url() {
         format!("\"{RED}\",\n{BLUE}\n{RED}=="),
         format!("héllo ✓ {RED} ✓"),
     ] {
-        let replaced = replace_delivered_data_urls(&original, &delivered).expect("replaced");
+        let replaced = replace_delivered_data_urls(&original, |digest| delivered.contains(digest))
+            .expect("replaced");
         assert_eq!(
             replaced.replace(DELIVERED_IMAGE_PLACEHOLDER, RED),
             original,
@@ -291,5 +322,154 @@ fn forgotten_cells_keep_nothing_and_the_store_is_bounded() {
             Vec::new()
         ),
         vec![image(RED, Some(DEFAULT_IMAGE_DETAIL))]
+    );
+}
+
+#[test]
+fn a_history_rewrite_lets_a_delivered_image_reach_the_model_again() {
+    let store = ToolImages::default();
+    store.capture(&cell("1"), tool_result(&[RED]));
+    respond(&store, "1", "turn", Vec::new());
+    let relook = vec![text(&format!("look again: {RED}")), image(RED, None)];
+    // Same history: a repeat.
+    assert_eq!(
+        respond_with(&store, "2", "turn", 0, ACCEPTS_ALL, relook.clone()),
+        vec![text("look again: [image delivered]")]
+    );
+    // Compaction or rollback rewrote history, which may no longer hold the picture: the script's
+    // image() reaches the model and its text keeps the data URL.
+    assert_eq!(
+        respond_with(&store, "3", "turn", 1, ACCEPTS_ALL, relook.clone()),
+        relook
+    );
+}
+
+#[test]
+fn a_kept_image_is_appended_again_after_a_history_rewrite() {
+    let store = ToolImages::default();
+    store.capture(&cell("1"), tool_result(&[RED]));
+    respond(&store, "1", "turn", Vec::new());
+    store.capture(&cell("1"), tool_result(&[RED]));
+    assert_eq!(
+        respond_with(&store, "1", "turn", 1, ACCEPTS_ALL, Vec::new()),
+        vec![image(RED, Some(DEFAULT_IMAGE_DETAIL))]
+    );
+}
+
+#[test]
+fn a_forward_from_another_cell_delivers_the_kept_image_once() {
+    let store = ToolImages::default();
+    // Cell A yielded before its listed call returned; the result is kept for A's next response.
+    store.capture(&cell("A"), tool_result(&[RED]));
+    // Cell B load()s the result and forwards it first.
+    assert_eq!(
+        respond(&store, "B", "turn", vec![image(RED, None)]),
+        vec![image(RED, None)]
+    );
+    // A's next response must not carry it again.
+    assert_eq!(
+        respond(&store, "A", "turn", vec![text("done")]),
+        vec![text("done")]
+    );
+}
+
+#[test]
+fn a_forward_preparation_refuses_does_not_count_as_the_delivery() {
+    let store = ToolImages::default();
+    store.capture(&cell("1"), tool_result(&[RED]));
+    // Detail low becomes a placeholder on a detail-based model, so the model never sees that copy:
+    // the kept one is appended, and the script's item is left for preparation to report.
+    let low = image(RED, Some(ImageDetail::Low));
+    assert_eq!(
+        respond_with(
+            &store,
+            "1",
+            "turn",
+            0,
+            detail_based(true),
+            vec![low.clone()]
+        ),
+        vec![low, image(RED, Some(DEFAULT_IMAGE_DETAIL))]
+    );
+}
+
+#[test]
+fn a_kept_image_with_a_refused_detail_is_sent_at_the_default() {
+    let store = ToolImages::default();
+    store.capture(
+        &cell("1"),
+        ResponseInputItem::FunctionCallOutput {
+            call_id: "exec-1".to_string(),
+            output: FunctionCallOutputPayload::from_content_items(vec![image(
+                RED,
+                Some(ImageDetail::Low),
+            )]),
+        },
+    );
+    assert_eq!(
+        respond_with(&store, "1", "turn", 0, detail_based(true), Vec::new()),
+        vec![image(RED, Some(DEFAULT_IMAGE_DETAIL))]
+    );
+    // A model that takes detail low gets the tool's own detail.
+    let store = ToolImages::default();
+    store.capture(
+        &cell("1"),
+        ResponseInputItem::FunctionCallOutput {
+            call_id: "exec-1".to_string(),
+            output: FunctionCallOutputPayload::from_content_items(vec![image(
+                RED,
+                Some(ImageDetail::Low),
+            )]),
+        },
+    );
+    assert_eq!(
+        respond(&store, "1", "turn", Vec::new()),
+        vec![image(RED, Some(ImageDetail::Low))]
+    );
+}
+
+#[test]
+fn a_repeat_at_a_higher_detail_reaches_the_model_once() {
+    let store = ToolImages::default();
+    store.capture(&cell("1"), tool_result(&[RED]));
+    let acceptance = detail_based(true);
+    respond_with(&store, "1", "turn", 0, acceptance, Vec::new());
+    let zoom = image(RED, Some(ImageDetail::Original));
+    // Delivered at high; the script asks for the original to zoom in.
+    assert_eq!(
+        respond_with(&store, "2", "turn", 0, acceptance, vec![zoom.clone()]),
+        vec![zoom.clone()]
+    );
+    // Now delivered at its most detailed: any repeat is dropped.
+    assert_eq!(
+        respond_with(
+            &store,
+            "2",
+            "turn",
+            0,
+            acceptance,
+            vec![zoom, image(RED, Some(ImageDetail::High)), image(RED, None)]
+        ),
+        Vec::new()
+    );
+}
+
+#[test]
+fn original_detail_a_model_cannot_take_is_no_higher() {
+    let store = ToolImages::default();
+    store.capture(&cell("1"), tool_result(&[RED]));
+    let acceptance = detail_based(false);
+    respond_with(&store, "1", "turn", 0, acceptance, Vec::new());
+    // Sanitizing turns original into the default for this model, so it is a plain repeat.
+    assert_eq!(
+        respond_with(
+            &store,
+            "2",
+            "turn",
+            0,
+            acceptance,
+            vec![image(RED, Some(ImageDetail::Original))]
+        ),
+        Vec::new()
     );
 }
