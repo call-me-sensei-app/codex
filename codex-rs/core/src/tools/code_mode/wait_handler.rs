@@ -206,7 +206,13 @@ impl CodeModeWaitHandler {
                         .session
                         .services
                         .code_mode_service
-                        .take_tool_images(runtime_cell_id, &exec.turn);
+                        .take_tool_images(
+                            runtime_cell_id,
+                            &exec.session,
+                            &exec.turn,
+                            &step_context.settings.model_info,
+                        )
+                        .await;
                     if !matches!(response, RuntimeResponse::Yielded { .. }) {
                         telemetry.record_cell_timing(
                             runtime_cell_id,
