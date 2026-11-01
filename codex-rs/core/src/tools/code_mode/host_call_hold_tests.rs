@@ -154,9 +154,17 @@ fn only_listed_dynamic_tools_hold_their_cell() {
         (ToolName::plain("shell"), false),
     ];
     for (tool_name, expected) in cases {
-        assert_eq!(is_listed_dynamic_tool(&tools, &held, &tool_name), expected, "{tool_name}");
+        assert_eq!(
+            is_listed_dynamic_tool(&tools, &held, &tool_name),
+            expected,
+            "{tool_name}"
+        );
     }
-    assert!(!is_listed_dynamic_tool(&tools, &[], &ToolName::plain("workers_status")));
+    assert!(!is_listed_dynamic_tool(
+        &tools,
+        &[],
+        &ToolName::plain("workers_status")
+    ));
 }
 
 #[test]
@@ -237,7 +245,10 @@ async fn new_output_while_held_is_handed_to_the_model() {
     let _call = pending.start(&cell());
     let waits = ScriptedWaits::new(vec![
         (Ok(WaitOutcome::LiveCell(yielded(&[], 2000))), None),
-        (Ok(WaitOutcome::LiveCell(yielded(&["progress"], 2000))), None),
+        (
+            Ok(WaitOutcome::LiveCell(yielded(&["progress"], 2000))),
+            None,
+        ),
     ]);
     let response = hold(
         yielded(&["a"], 2000),
@@ -291,7 +302,10 @@ async fn a_zero_yield_time_waits_at_least_the_floor() {
     let pending = PendingHostCalls::default();
     let preempt = CancellationToken::new();
     let call = pending.start(&cell());
-    let waits = ScriptedWaits::new(vec![(Ok(WaitOutcome::LiveCell(result(&[], 900))), Some(call))]);
+    let waits = ScriptedWaits::new(vec![(
+        Ok(WaitOutcome::LiveCell(result(&[], 900))),
+        Some(call),
+    )]);
     let response = hold(
         yielded(&[], 1),
         Duration::ZERO,
@@ -312,7 +326,15 @@ async fn no_preempt_preemption_the_ceiling_and_failed_waits_release_the_yield() 
     let pending = PendingHostCalls::default();
     let _call = pending.start(&cell());
     let none = ScriptedWaits::new(Vec::new());
-    let unpreemptible = hold(yielded(&["a"], 2000), YIELD, &pending, None, HOLD_CEILING, &none).await;
+    let unpreemptible = hold(
+        yielded(&["a"], 2000),
+        YIELD,
+        &pending,
+        None,
+        HOLD_CEILING,
+        &none,
+    )
+    .await;
     let preempted_token = CancellationToken::new();
     preempted_token.cancel();
     let preempted = hold(
@@ -336,7 +358,12 @@ async fn no_preempt_preemption_the_ceiling_and_failed_waits_release_the_yield() 
     .await;
     assert_eq!(
         (unpreemptible, preempted, past_ceiling, none.count()),
-        (yielded(&["a"], 2000), yielded(&["a"], 2000), yielded(&["a"], 2000), 0)
+        (
+            yielded(&["a"], 2000),
+            yielded(&["a"], 2000),
+            yielded(&["a"], 2000),
+            0
+        )
     );
 
     let failures = ScriptedWaits::new(vec![

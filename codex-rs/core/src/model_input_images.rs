@@ -90,7 +90,9 @@ pub(crate) struct ImagePlacement<'a> {
 /// The carrier that names an image's item: the call ID of a tool output, else the item ID, else
 /// empty. Image preparation and the report key pictures alike through this function.
 pub(crate) fn image_carrier<'a>(item_id: Option<&'a str>, call_id: Option<&'a str>) -> &'a str {
-    non_empty(call_id).or(non_empty(item_id)).unwrap_or_default()
+    non_empty(call_id)
+        .or(non_empty(item_id))
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -167,7 +169,12 @@ struct PreparedSources {
 }
 
 impl PreparedSources {
-    fn insert(&mut self, placement: ImagePlacement<'_>, prepared: Sha256Digest, source: Sha256Digest) {
+    fn insert(
+        &mut self,
+        placement: ImagePlacement<'_>,
+        prepared: Sha256Digest,
+        source: Sha256Digest,
+    ) {
         self.by_placement
             .insert(placement_key(placement, prepared), source);
         self.by_prepared.insert(prepared, source);
@@ -177,7 +184,11 @@ impl PreparedSources {
     /// stands (an ambiguous placement gives none); otherwise (the picture was placed elsewhere,
     /// or before the placement was forgotten) the prepared bytes answer when only one source ever
     /// produced them.
-    fn source(&self, placement: ImagePlacement<'_>, prepared: &Sha256Digest) -> Option<Sha256Digest> {
+    fn source(
+        &self,
+        placement: ImagePlacement<'_>,
+        prepared: &Sha256Digest,
+    ) -> Option<Sha256Digest> {
         match self.by_placement.get(&placement_key(placement, *prepared)) {
             Some(known) => known.source(),
             None => self.by_prepared.get(prepared).and_then(KnownSource::source),

@@ -115,9 +115,7 @@ fn is_dynamic_tool(dynamic_tools: &[DynamicToolSpec], tool_name: &ToolName) -> b
         DynamicToolSpec::Namespace(namespace) => {
             tool_name.namespace.as_deref() == Some(namespace.name.as_str())
                 && namespace.tools.iter().any(|tool| match tool {
-                    DynamicToolNamespaceTool::Function(function) => {
-                        function.name == tool_name.name
-                    }
+                    DynamicToolNamespaceTool::Function(function) => function.name == tool_name.name,
                 })
         }
     })

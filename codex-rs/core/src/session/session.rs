@@ -1087,7 +1087,9 @@ impl Session {
                             thread_id,
                             extra_config: config.extra_config.clone().map(|mut extra_config| {
                                 // Subagents inherit their parent's config, not its cache routing.
-                                extra_config.cache_affinity_key.clone_from(&cache_affinity_key);
+                                extra_config
+                                    .cache_affinity_key
+                                    .clone_from(&cache_affinity_key);
                                 extra_config
                             }),
                             forked_from_id,

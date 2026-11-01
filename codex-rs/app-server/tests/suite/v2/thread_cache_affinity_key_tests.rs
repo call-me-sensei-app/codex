@@ -80,7 +80,10 @@ async fn fork(mcp: &mut TestAppServer, params: ThreadForkParams) -> Result<Strin
 fn routing(request: &responses::ResponsesRequest) -> (String, String, String, String) {
     let body = request.body_json();
     (
-        body["prompt_cache_key"].as_str().unwrap_or_default().to_string(),
+        body["prompt_cache_key"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
         request.header("session-id").unwrap_or_default(),
         request.header("thread-id").unwrap_or_default(),
         body["client_metadata"]["thread_id"]
