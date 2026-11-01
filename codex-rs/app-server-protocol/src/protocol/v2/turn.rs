@@ -596,9 +596,10 @@ pub struct TurnDiffUpdatedNotification {
 }
 
 /// Notification that inline images reached the model for the first time in this thread's
-/// session: they were in the input of a model request the provider accepted (it answered with
-/// `response.created` or `response.completed`). Each image is reported once, the first time an
-/// accepted request carries it; a request that fails before either event reports nothing.
+/// session: they were in the input of a model request the provider consumed (it sent model
+/// output or `response.completed`; `response.created` alone is not enough, since the request can
+/// still fail after it). Each image is reported once, the first time a consumed request carries
+/// it; a request that fails before any output reports nothing.
 /// It carries hashes only, never image bytes.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -606,12 +607,12 @@ pub struct TurnDiffUpdatedNotification {
 pub struct ModelInputImagesNotification {
     pub thread_id: String,
     pub turn_id: String,
-    /// The provider's response ID for the accepted request, when it sent one.
+    /// The provider's response ID for the consumed request, when it sent one.
     pub response_id: Option<String>,
     pub images: Vec<ModelInputImage>,
 }
 
-/// One inline image in an accepted model request.
+/// One inline image in a consumed model request.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
@@ -626,8 +627,9 @@ pub struct ModelInputImage {
     /// Lowercase hex SHA-256 of the image bytes the request carried.
     pub sha256: String,
     /// Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to
-    /// resize or convert it). Null when the request carried the received bytes unchanged, or
-    /// when this session did not prepare the image.
+    /// resize or convert it). Null when the request carried the received bytes unchanged, when
+    /// this session did not prepare the image, or when two different sources produced the same
+    /// prepared bytes and the image's placement does not tell which.
     pub source_sha256: Option<String>,
 }
 
