@@ -3,17 +3,21 @@
 //! A client that hands Codex pictures (a dynamic tool's result, a user attachment) cannot tell on
 //! its own whether a picture went into a model request: in code mode the model's script decides
 //! whether to forward a tool's picture with `image()`, and a request can fail before the provider
-//! accepts it. So the first time a sampling request is accepted (`response.created` or
-//! `response.completed`), the inline images in that request's input that no earlier accepted
-//! request carried are reported in one `ModelInputImages` event, by the SHA-256 of the bytes sent.
+//! consumes it. So the first time the provider shows it consumed a sampling request's input (its
+//! first output event, or `response.completed`; never `response.created` alone, which a
+//! `response.failed` can still follow), the inline images in that request's input that no earlier
+//! consumed request carried are reported in one `ModelInputImages` event, by the SHA-256 of the
+//! bytes sent.
 //!
 //! Codex may re-encode a picture before it reaches history (to fit the prompt-image limits, or to
 //! convert a format it does not send as is). The bytes sent then differ from the bytes the client
 //! returned, so image preparation records which source bytes each re-encoded picture came from,
-//! and the event names both.
+//! where it placed it, and the event names both.
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::hash::DefaultHasher;
+use std::hash::Hasher;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -27,6 +31,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ModelInputImage;
 use codex_protocol::protocol::ModelInputImagesEvent;
 
+use crate::client_common::ResponseEvent;
 use crate::image_digest::Sha256Digest;
 use crate::image_digest::data_url_sha256;
 use crate::image_digest::decode_base64_data_url;
@@ -34,58 +39,213 @@ use crate::image_digest::sha256;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 
-/// Re-encoded pictures whose source is remembered. Far more than one session prepares between
-/// the preparation of a picture and its first accepted request; 64 bytes per entry.
+/// Whether `event` shows that the provider consumed the request's input. Only model output (an
+/// output item, a text, reasoning or tool-call delta) or `response.completed` does:
+/// `response.created` and the stream's metadata can still be followed by `response.failed`
+/// (for example `context_length_exceeded`), after which the model never processed the input.
+/// The match is exhaustive so that a new event kind needs a decision here.
+pub(crate) fn event_shows_input_consumed(event: &ResponseEvent) -> bool {
+    match event {
+        ResponseEvent::OutputItemAdded(_)
+        | ResponseEvent::OutputItemDone(_)
+        | ResponseEvent::OutputTextDelta(_)
+        | ResponseEvent::ToolCallInputDelta { .. }
+        | ResponseEvent::ReasoningSummaryDelta { .. }
+        | ResponseEvent::ReasoningSummaryDone { .. }
+        | ResponseEvent::ReasoningContentDelta { .. }
+        | ResponseEvent::ReasoningSummaryPartAdded { .. }
+        | ResponseEvent::Completed { .. } => true,
+        ResponseEvent::Created { .. }
+        | ResponseEvent::SafetyBuffering(_)
+        | ResponseEvent::ServerModel(_)
+        | ResponseEvent::ModelVerifications(_)
+        | ResponseEvent::TurnModerationMetadata(_)
+        | ResponseEvent::ServerReasoningIncluded(_)
+        | ResponseEvent::RateLimits(_)
+        | ResponseEvent::ModelsEtag(_) => false,
+    }
+}
+
+/// Re-encoded pictures whose source is remembered, per table. Far more than one session prepares
+/// between the preparation of a picture and its first consumed request.
 const MAX_PREPARED_SOURCES: usize = 4096;
 
-/// Prepared-bytes digest to source-bytes digest, for pictures Codex re-encoded. The mapping is a
-/// fact about content, true for every session, so one process-wide table serves them all.
+/// Sources of re-encoded pictures. The prepared-to-source mapping is a fact about content, but two
+/// different sources can re-encode to the same bytes (same pixels, different metadata), so a
+/// source is looked up first by where the picture was placed and only then by its prepared bytes
+/// alone, and an ambiguous answer is never given.
 static PREPARED_SOURCES: LazyLock<Mutex<PreparedSources>> =
     LazyLock::new(|| Mutex::new(PreparedSources::default()));
 
-#[derive(Default)]
-struct PreparedSources {
-    by_prepared: HashMap<Sha256Digest, Sha256Digest>,
-    order: VecDeque<Sha256Digest>,
+/// Where image preparation put a picture: the thread, the item that carries it (the call ID of a
+/// tool output, else the item ID; empty for neither, see [`image_carrier`]) and its position in
+/// that item's content.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ImagePlacement<'a> {
+    pub(crate) thread_id: &'a str,
+    pub(crate) carrier: &'a str,
+    pub(crate) content_index: usize,
 }
 
-impl PreparedSources {
-    fn insert(&mut self, prepared: Sha256Digest, source: Sha256Digest) {
-        if self.by_prepared.insert(prepared, source).is_none() {
-            self.order.push_back(prepared);
+/// The carrier that names an image's item: the call ID of a tool output, else the item ID, else
+/// empty. Image preparation and the report key pictures alike through this function.
+pub(crate) fn image_carrier<'a>(item_id: Option<&'a str>, call_id: Option<&'a str>) -> &'a str {
+    non_empty(call_id).or(non_empty(item_id)).unwrap_or_default()
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct PlacementKey {
+    thread_id: String,
+    carrier: String,
+    content_index: usize,
+    prepared: Sha256Digest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KnownSource {
+    One(Sha256Digest),
+    /// Two different sources were recorded for the same key: no answer.
+    Ambiguous,
+}
+
+impl KnownSource {
+    fn with(self, source: Sha256Digest) -> Self {
+        match self {
+            KnownSource::One(known) if known == source => self,
+            KnownSource::One(_) | KnownSource::Ambiguous => KnownSource::Ambiguous,
+        }
+    }
+
+    fn source(self) -> Option<Sha256Digest> {
+        match self {
+            KnownSource::One(source) => Some(source),
+            KnownSource::Ambiguous => None,
+        }
+    }
+}
+
+/// A map bounded to [`MAX_PREPARED_SOURCES`] keys, forgetting the oldest.
+struct BoundedSources<K> {
+    sources: HashMap<K, KnownSource>,
+    order: VecDeque<K>,
+}
+
+impl<K> Default for BoundedSources<K> {
+    fn default() -> Self {
+        Self {
+            sources: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+}
+
+impl<K: Clone + Eq + std::hash::Hash> BoundedSources<K> {
+    fn insert(&mut self, key: K, source: Sha256Digest) {
+        match self.sources.get_mut(&key) {
+            Some(known) => *known = known.with(source),
+            None => {
+                self.sources.insert(key.clone(), KnownSource::One(source));
+                self.order.push_back(key);
+            }
         }
         while self.order.len() > MAX_PREPARED_SOURCES {
             if let Some(oldest) = self.order.pop_front() {
-                self.by_prepared.remove(&oldest);
+                self.sources.remove(&oldest);
             }
+        }
+    }
+
+    fn get(&self, key: &K) -> Option<KnownSource> {
+        self.sources.get(key).copied()
+    }
+}
+
+#[derive(Default)]
+struct PreparedSources {
+    by_placement: BoundedSources<PlacementKey>,
+    by_prepared: BoundedSources<Sha256Digest>,
+}
+
+impl PreparedSources {
+    fn insert(&mut self, placement: ImagePlacement<'_>, prepared: Sha256Digest, source: Sha256Digest) {
+        self.by_placement
+            .insert(placement_key(placement, prepared), source);
+        self.by_prepared.insert(prepared, source);
+    }
+
+    /// The source of the prepared picture at `placement`. Where the placement is known its answer
+    /// stands (an ambiguous placement gives none); otherwise (the picture was placed elsewhere,
+    /// or before the placement was forgotten) the prepared bytes answer when only one source ever
+    /// produced them.
+    fn source(&self, placement: ImagePlacement<'_>, prepared: &Sha256Digest) -> Option<Sha256Digest> {
+        match self.by_placement.get(&placement_key(placement, *prepared)) {
+            Some(known) => known.source(),
+            None => self.by_prepared.get(prepared).and_then(KnownSource::source),
         }
     }
 }
 
-/// Records that image preparation turned the picture in `source_data_url` into `prepared_bytes`.
-/// Nothing is recorded when the bytes are unchanged or the source is not a base64 data URL.
-pub(crate) fn record_prepared_image_source(source_data_url: &str, prepared_bytes: &[u8]) {
+fn placement_key(placement: ImagePlacement<'_>, prepared: Sha256Digest) -> PlacementKey {
+    PlacementKey {
+        thread_id: placement.thread_id.to_string(),
+        carrier: placement.carrier.to_string(),
+        content_index: placement.content_index,
+        prepared,
+    }
+}
+
+/// Records that image preparation turned the picture in `source_data_url` into `sent_bytes`, the
+/// exact bytes it placed in the history item at `placement`. Nothing is recorded when the bytes
+/// are unchanged or the source is not a base64 data URL.
+pub(crate) fn record_prepared_image_source(
+    placement: ImagePlacement<'_>,
+    source_data_url: &str,
+    sent_bytes: &[u8],
+) {
     let Some(source_bytes) = decode_base64_data_url(source_data_url) else {
         return;
     };
-    if source_bytes == prepared_bytes {
+    if source_bytes == sent_bytes {
         return;
     }
-    let prepared = sha256(prepared_bytes);
+    let prepared = sha256(sent_bytes);
     let source = sha256(&source_bytes);
     PREPARED_SOURCES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert(prepared, source);
+        .insert(placement, prepared, source);
 }
 
-fn prepared_image_source(prepared: &Sha256Digest) -> Option<Sha256Digest> {
+fn prepared_image_source(
+    placement: ImagePlacement<'_>,
+    prepared: &Sha256Digest,
+) -> Option<Sha256Digest> {
     PREPARED_SOURCES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .by_prepared
-        .get(prepared)
-        .copied()
+        .source(placement, prepared)
+}
+
+/// A cheap fingerprint of a data URL for the digest memo: its length and sampled windows
+/// spread over it (the first and the last included), or all of it when short. A different
+/// picture of the same length differs in its encoded header, compressed data or checksums, which
+/// the windows cover; hashing it all would cost what the memo saves.
+fn url_fingerprint(image_url: &str) -> u64 {
+    const WINDOW: usize = 32;
+    const SAMPLES: usize = 32;
+    let bytes = image_url.as_bytes();
+    let mut hasher = DefaultHasher::new();
+    hasher.write_usize(bytes.len());
+    if bytes.len() <= WINDOW * (SAMPLES + 1) {
+        hasher.write(bytes);
+    } else {
+        let span = bytes.len() - WINDOW;
+        for sample in 0..=SAMPLES {
+            let start = span * sample / SAMPLES;
+            hasher.write(&bytes[start..start + WINDOW]);
+        }
+    }
+    hasher.finish()
 }
 
 /// The images each session has reported, so each is reported once. Lives in the session's
@@ -102,8 +262,9 @@ pub(crate) struct ModelInputImageTracker {
 #[derive(Default)]
 struct TrackerState {
     /// Digests already computed, by carrier and content position, so an image that stays in
-    /// history is not decoded and hashed again on every request. The data URL's length guards
-    /// against different content at the same position.
+    /// history is not decoded and hashed again on every request. The data URL's fingerprint
+    /// (its length and sampled bytes, [`url_fingerprint`]) guards against different content at
+    /// the same position.
     digests: HashMap<String, Vec<HashedImage>>,
     /// The digests each carrier has delivered.
     reported: HashMap<String, Vec<Sha256Digest>>,
@@ -111,15 +272,20 @@ struct TrackerState {
 
 struct HashedImage {
     content_index: usize,
-    url_len: usize,
+    fingerprint: u64,
     /// None for an image that is not a valid base64 data URL; it is never reported.
     digest: Option<Sha256Digest>,
 }
 
 impl TrackerState {
-    fn known_digest(&self, carrier: &str, image: &InlineImage<'_>) -> Option<Option<Sha256Digest>> {
+    fn known_digest(
+        &self,
+        carrier: &str,
+        image: &InlineImage<'_>,
+        fingerprint: u64,
+    ) -> Option<Option<Sha256Digest>> {
         self.digests.get(carrier)?.iter().find_map(|hashed| {
-            (hashed.content_index == image.content_index && hashed.url_len == image.image_url.len())
+            (hashed.content_index == image.content_index && hashed.fingerprint == fingerprint)
                 .then_some(hashed.digest)
         })
     }
@@ -142,30 +308,36 @@ impl InlineImage<'_> {
     /// The call ID of a tool output, else the item ID of a message; None for an item with
     /// neither.
     fn carrier(&self) -> Option<&str> {
-        self.call_id.or(self.item_id)
+        non_empty(Some(image_carrier(self.item_id, self.call_id)))
     }
 }
 
 impl ModelInputImageTracker {
-    /// The images in `input`, the input of an accepted request, that no earlier accepted request
-    /// carried; they are marked reported. Only images not seen before are decoded and hashed, so
-    /// a request with no new image costs a walk over its items and a lookup per image.
-    pub(crate) fn take_new_images(&self, input: &[ResponseItem]) -> Vec<ModelInputImage> {
+    /// The images in `input`, the input of a consumed request in thread `thread_id`, that no
+    /// earlier consumed request carried; they are marked reported. Only images not seen before
+    /// are decoded and hashed, so a request with no new image costs a walk over its items and a
+    /// fingerprint and lookup per image.
+    pub(crate) fn take_new_images(
+        &self,
+        thread_id: &str,
+        input: &[ResponseItem],
+    ) -> Vec<ModelInputImage> {
         let mut pending = Vec::new();
         {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             for_each_inline_image(input, |image| {
+                let fingerprint = url_fingerprint(image.image_url);
                 let known = image
                     .carrier()
-                    .and_then(|carrier| state.known_digest(carrier, &image));
+                    .and_then(|carrier| state.known_digest(carrier, &image, fingerprint));
                 match known {
                     Some(None) => {}
                     Some(Some(digest)) => {
                         if !state.was_reported(image.carrier().unwrap_or_default(), &digest) {
-                            pending.push((image, Some(Some(digest))));
+                            pending.push((image, fingerprint, Some(Some(digest))));
                         }
                     }
-                    None => pending.push((image, None)),
+                    None => pending.push((image, fingerprint, None)),
                 }
             });
         }
@@ -176,15 +348,15 @@ impl ModelInputImageTracker {
         // Hash outside the lock.
         let pending = pending
             .into_iter()
-            .map(|(image, known)| {
+            .map(|(image, fingerprint, known)| {
                 let digest = known.unwrap_or_else(|| data_url_sha256(image.image_url));
-                (image, known.is_none(), digest)
+                (image, fingerprint, known.is_none(), digest)
             })
             .collect::<Vec<_>>();
 
         let mut images = Vec::new();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        for (image, newly_hashed, digest) in pending {
+        for (image, fingerprint, newly_hashed, digest) in pending {
             let carrier = image.carrier().unwrap_or_default();
             if newly_hashed && !carrier.is_empty() {
                 state
@@ -193,7 +365,7 @@ impl ModelInputImageTracker {
                     .or_default()
                     .push(HashedImage {
                         content_index: image.content_index,
-                        url_len: image.image_url.len(),
+                        fingerprint,
                         digest,
                     });
             }
@@ -214,16 +386,24 @@ impl ModelInputImageTracker {
                 call_id: image.call_id.map(str::to_string),
                 content_index: u32::try_from(image.content_index).unwrap_or(u32::MAX),
                 sha256: hex(&digest),
-                source_sha256: prepared_image_source(&digest).map(|source| hex(&source)),
+                source_sha256: prepared_image_source(
+                    ImagePlacement {
+                        thread_id,
+                        carrier,
+                        content_index: image.content_index,
+                    },
+                    &digest,
+                )
+                .map(|source| hex(&source)),
             });
         }
         images
     }
 }
 
-/// Reports the new images of an accepted sampling request. Called once per request, on the
-/// first of `response.created` and `response.completed`.
-pub(crate) async fn report_accepted_request(
+/// Reports the new images of a sampling request whose input the provider consumed. Called once
+/// per request, on its first event for which [`event_shows_input_consumed`] holds.
+pub(crate) async fn report_consumed_request(
     sess: &Session,
     turn_context: &TurnContext,
     input: &[ResponseItem],
@@ -233,7 +413,7 @@ pub(crate) async fn report_accepted_request(
         .services
         .thread_extension_data
         .get_or_init(ModelInputImageTracker::default);
-    let images = tracker.take_new_images(input);
+    let images = tracker.take_new_images(&sess.thread_id.to_string(), input);
     if images.is_empty() {
         return;
     }

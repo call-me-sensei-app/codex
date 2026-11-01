@@ -3,6 +3,8 @@ use crate::context::ContextualUserFragment;
 use crate::context::ImageResizeNotice;
 use crate::context::ImageResizeNoticeSource;
 use crate::context::ResizedImage;
+use crate::model_input_images::ImagePlacement;
+use crate::model_input_images::image_carrier;
 use crate::model_input_images::record_prepared_image_source;
 use crate::original_image_detail::can_request_original_image_detail;
 use codex_analytics::ImageDetailSetting;
@@ -58,6 +60,8 @@ struct ImageOrigin<'a> {
     ephemeral: bool,
     message_role: Option<&'a str>,
     item_id: Option<&'a str>,
+    /// The item's carrier as delivery reports name it ([`image_carrier`]).
+    carrier: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +138,7 @@ pub(crate) async fn prepare_response_items(
     for mut item in std::mem::take(items) {
         let mut annotated_content = to_annotated_content(&mut item);
         let resize_notice = match &mut item {
-            ResponseItem::Message { role, .. } => {
+            ResponseItem::Message { role, id, .. } => {
                 let Some(mut content) = annotated_content.take() else {
                     continue;
                 };
@@ -145,6 +149,7 @@ pub(crate) async fn prepare_response_items(
                         ephemeral,
                         message_role: Some(role.as_str()),
                         item_id: None,
+                        carrier: image_carrier(id.as_deref(), None),
                     },
                     if role.as_str() == "user" {
                         resize_notice_mode
@@ -162,13 +167,17 @@ pub(crate) async fn prepare_response_items(
                 })
             }
             ResponseItem::FunctionCallOutput {
-                call_id, output, ..
+                id,
+                call_id,
+                output,
+                ..
             } => {
                 prepare_tool_output(
                     thread_id,
                     ephemeral,
                     output,
                     call_id.as_deref(),
+                    image_carrier(id.as_deref(), call_id.as_deref()),
                     resize_notice_mode,
                     &mut metadata,
                     mode,
@@ -177,13 +186,17 @@ pub(crate) async fn prepare_response_items(
                 .await
             }
             ResponseItem::CustomToolCallOutput {
-                call_id, output, ..
+                id,
+                call_id,
+                output,
+                ..
             } => {
                 prepare_tool_output(
                     thread_id,
                     ephemeral,
                     output,
                     Some(call_id.as_str()),
+                    image_carrier(id.as_deref(), Some(call_id.as_str())),
                     resize_notice_mode,
                     &mut metadata,
                     mode,
@@ -222,6 +235,7 @@ async fn prepare_tool_output(
     ephemeral: bool,
     output: &mut FunctionCallOutputPayload,
     item_id: Option<&str>,
+    carrier: &str,
     resize_notice_mode: ImageResizeNoticeMode,
     metadata: &mut Vec<ImagePreparationMetadata>,
     mode: ImagePreparationMode,
@@ -235,6 +249,7 @@ async fn prepare_tool_output(
             ephemeral,
             message_role: None,
             item_id,
+            carrier,
         },
         resize_notice_mode,
         metadata,
@@ -268,10 +283,20 @@ async fn prepare_message_content(
         .count();
     let mut image_number = 0;
     let mut resized_images = Vec::new();
-    for item in items {
+    for (content_index, item) in items.iter_mut().enumerate() {
         if let ContentItem::InputImage { image, detail } = item.content_mut() {
             image_number += 1;
-            match prepare_image(image, detail, origin, metadata, mode, image_store).await {
+            match prepare_image(
+                image,
+                detail,
+                origin,
+                content_index,
+                metadata,
+                mode,
+                image_store,
+            )
+            .await
+            {
                 Ok(Some(resize)) if resize_notice_mode == ImageResizeNoticeMode::Enabled => {
                     resized_images.push(ResizedImage {
                         image_number,
@@ -310,10 +335,20 @@ async fn prepare_tool_output_content(
         .count();
     let mut image_number = 0;
     let mut resized_images = Vec::new();
-    for item in items {
+    for (content_index, item) in items.iter_mut().enumerate() {
         if let FunctionCallOutputContentItem::InputImage { image, detail } = item {
             image_number += 1;
-            match prepare_image(image, detail, origin, metadata, mode, image_store).await {
+            match prepare_image(
+                image,
+                detail,
+                origin,
+                content_index,
+                metadata,
+                mode,
+                image_store,
+            )
+            .await
+            {
                 Ok(Some(resize)) if resize_notice_mode == ImageResizeNoticeMode::Enabled => {
                     resized_images.push(ResizedImage {
                         image_number,
@@ -357,6 +392,7 @@ async fn prepare_image(
     image: &mut ImageReference,
     detail: &mut Option<ImageDetail>,
     origin: ImageOrigin<'_>,
+    content_index: usize,
     metadata: &mut Vec<ImagePreparationMetadata>,
     mode: ImagePreparationMode,
     image_store: &dyn AttachmentStore,
@@ -369,34 +405,52 @@ async fn prepare_image(
     };
     metadata.push(prepared.metadata(origin));
     let resize = prepared.resize;
-    let prepared_bytes = Arc::clone(&prepared.encoded.bytes);
     let request = UploadRequest {
         thread_id: origin.thread_id.to_owned(),
         ephemeral: origin.ephemeral,
         file_name: None,
         data: prepared.encoded.bytes.to_vec(),
     };
-    let prepared_image = match image_store.upload(request).await {
-        Ok(UploadResult::Inline { bytes }) => ImageReference::Inline {
-            image_url: data_url_from_bytes(&prepared.encoded.mime, &bytes),
-        },
-        Ok(UploadResult::File { file_id }) => ImageReference::File { file_id },
-        Err(error) => {
-            warn!(kind = ?error.kind(), "failed to upload prepared image");
-            ImageReference::Inline {
-                image_url: prepared.into_data_url(),
+    // The bytes placed in the data URL, exactly; None for a file reference, which is not
+    // reported.
+    let (prepared_image, sent_bytes): (ImageReference, Option<Arc<[u8]>>) =
+        match image_store.upload(request).await {
+            Ok(UploadResult::Inline { bytes }) => (
+                ImageReference::Inline {
+                    image_url: data_url_from_bytes(&prepared.encoded.mime, &bytes),
+                },
+                Some(Arc::from(bytes)),
+            ),
+            Ok(UploadResult::File { file_id }) => (ImageReference::File { file_id }, None),
+            Err(error) => {
+                warn!(kind = ?error.kind(), "failed to upload prepared image");
+                let bytes = Arc::clone(&prepared.encoded.bytes);
+                (
+                    ImageReference::Inline {
+                        image_url: prepared.into_data_url(),
+                    },
+                    Some(bytes),
+                )
             }
-        }
-    };
-    // Remember the source of a re-encoded picture, so delivery reports still name the bytes the
-    // tool or user supplied. An unchanged base64 payload needs no entry (and no decoding).
+        };
+    // Remember the source of a re-encoded picture and where it went, so delivery reports still
+    // name the bytes the tool or user supplied. An unchanged base64 payload needs no entry (and
+    // no decoding).
     let payload_unchanged = matches!(
         &prepared_image,
         ImageReference::Inline { image_url: prepared_url }
             if data_url_payload(prepared_url) == data_url_payload(image_url)
     );
-    if !payload_unchanged {
-        record_prepared_image_source(image_url, &prepared_bytes);
+    if let Some(sent_bytes) = sent_bytes.filter(|_| !payload_unchanged) {
+        record_prepared_image_source(
+            ImagePlacement {
+                thread_id: origin.thread_id,
+                carrier: origin.carrier,
+                content_index,
+            },
+            image_url,
+            &sent_bytes,
+        );
     }
     *image = prepared_image;
     Ok(resize)
