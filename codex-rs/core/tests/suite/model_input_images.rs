@@ -1,6 +1,7 @@
-//! `ModelInputImages` proves which inline images reached the model: on the first
-//! `response.created` or `response.completed` of each sampling request, the images newly in that
-//! request's input are reported once, by the SHA-256 of the bytes sent (and of the bytes the tool
+//! `ModelInputImages` proves which inline images reached the model: on the first event of each
+//! sampling request that shows the provider consumed its input (model output or
+//! `response.completed`, never `response.created` alone), the images newly in that request's
+//! input are reported once, by the SHA-256 of the bytes sent (and of the bytes the tool
 //! returned, when Codex re-encoded them). These tests run the real code-mode host with a dynamic
 //! tool that returns a picture, as Angelo's tools do.
 
@@ -31,10 +32,13 @@ use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_custom_tool_call;
+use core_test_support::responses::ev_message_item_added;
+use core_test_support::responses::ev_output_text_delta;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::sse;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::TestCodex;
+use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event_with_timeout;
@@ -60,7 +64,14 @@ async fn code_mode_test_with_render_tool_forwarding(
     server: &wiremock::MockServer,
     forward: bool,
 ) -> Result<TestCodex> {
-    let mut builder = test_codex()
+    let base_test = code_mode_builder(forward)
+        .build_with_auto_env(server)
+        .await?;
+    with_render_tool(base_test).await
+}
+
+fn code_mode_builder(forward: bool) -> TestCodexBuilder {
+    test_codex()
         .with_model_info_override("gpt-5.5", |model_info| {
             model_info.tool_mode = Some(ToolMode::CodeMode);
         })
@@ -72,8 +83,11 @@ async fn code_mode_test_with_render_tool_forwarding(
             if forward {
                 config.code_mode.forward_dynamic_tool_images = vec!["render_view".to_string()];
             }
-        });
-    let base_test = builder.build_with_auto_env(server).await?;
+        })
+}
+
+/// A thread of `base_test` with the `render_view` dynamic tool.
+async fn with_render_tool(base_test: TestCodex) -> Result<TestCodex> {
     let new_thread = base_test
         .thread_manager
         .start_thread(StartThreadOptions {
@@ -124,7 +138,11 @@ fn exec_output_image_bytes(request: &responses::ResponsesRequest, call_id: &str)
 
 /// Each input image in `call_id`'s exec output: its position in the output and its bytes.
 fn exec_output_images(request: &responses::ResponsesRequest, call_id: &str) -> Vec<(u32, Vec<u8>)> {
-    let output = request.custom_tool_call_output(call_id);
+    output_images(&request.custom_tool_call_output(call_id))
+}
+
+/// Each input image of one tool output item: its position in the output and its bytes.
+fn output_images(output: &serde_json::Value) -> Vec<(u32, Vec<u8>)> {
     output["output"]
         .as_array()
         .into_iter()
@@ -252,7 +270,7 @@ fn without_item_ids(mut reports: Vec<ModelInputImagesEvent>) -> Vec<ModelInputIm
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_forwarded_tool_picture_is_reported_once_after_response_created() -> Result<()> {
+async fn a_forwarded_tool_picture_is_reported_once_when_the_model_answers() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
     let test = code_mode_test_with_render_tool(&server).await?;
@@ -481,5 +499,174 @@ async fn a_picture_both_forwarded_and_listed_is_reported_once() -> Result<()> {
             }],
         }]
     );
+    Ok(())
+}
+
+/// `response.created` alone is not proof: a request the provider fails after it (the stream
+/// ends before any output) reports nothing, and its successful retry reports once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_failed_after_response_created_reports_nothing() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let test = code_mode_test_with_render_tool(&server).await?;
+    mount_exec_call(&server, FORWARD_PICTURE).await;
+    let failed_request =
+        responses::mount_sse_once(&server, sse(vec![ev_response_created("resp-failed")])).await;
+    let retried_request = mount_final_answer(&server, "resp-2").await;
+    let picture = png(16, 16)?;
+
+    let reports = run_turn(&test, &picture).await?;
+
+    for request in [&failed_request, &retried_request] {
+        assert_eq!(
+            exec_output_image_bytes(&request.single_request(), "call-1"),
+            vec![picture.clone()]
+        );
+    }
+    assert_eq!(
+        without_item_ids(reports),
+        vec![ModelInputImagesEvent {
+            response_id: Some("resp-2".to_string()),
+            images: vec![exec_image(sha256_hex(&picture), None)],
+        }]
+    );
+    Ok(())
+}
+
+/// A provider that fails a request after `response.created` with a terminal error
+/// (`context_length_exceeded`) never processed its input: nothing is reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_the_provider_rejects_after_response_created_reports_nothing() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let test = code_mode_test_with_render_tool(&server).await?;
+    mount_exec_call(&server, FORWARD_PICTURE).await;
+    let rejected_request = responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("resp-rejected"),
+            serde_json::json!({
+                "type": "response.failed",
+                "response": {
+                    "id": "resp-rejected",
+                    "error": {
+                        "code": "context_length_exceeded",
+                        "message": "Your input exceeds the context window of this model."
+                    }
+                }
+            }),
+        ]),
+    )
+    .await;
+    let picture = png(16, 16)?;
+
+    let reports = run_turn(&test, &picture).await?;
+
+    assert_eq!(
+        exec_output_image_bytes(&rejected_request.single_request(), "call-1"),
+        vec![picture]
+    );
+    assert_eq!(reports, Vec::new());
+    Ok(())
+}
+
+/// Output proves the input was consumed even when the stream then breaks: the request that
+/// produced output reports the picture, and its retry, carrying it again, reports nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn output_before_a_broken_stream_reports_once() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let test = code_mode_test_with_render_tool(&server).await?;
+    mount_exec_call(&server, FORWARD_PICTURE).await;
+    let broken_request = responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("resp-broken"),
+            ev_message_item_added("msg-partial", ""),
+            ev_output_text_delta("Looking at"),
+        ]),
+    )
+    .await;
+    let retried_request = mount_final_answer(&server, "resp-2").await;
+    let picture = png(16, 16)?;
+
+    let reports = run_turn(&test, &picture).await?;
+
+    for request in [&broken_request, &retried_request] {
+        assert_eq!(
+            exec_output_image_bytes(&request.single_request(), "call-1"),
+            vec![picture.clone()]
+        );
+    }
+    assert_eq!(
+        without_item_ids(reports),
+        vec![ModelInputImagesEvent {
+            response_id: Some("resp-broken".to_string()),
+            images: vec![exec_image(sha256_hex(&picture), None)],
+        }]
+    );
+    Ok(())
+}
+
+/// The websocket transport reports through the same path as HTTP: once, when the request after
+/// the exec shows output, with that response's ID.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_websocket_transport_reports_a_forwarded_picture_once() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    // The builder's own thread and the thread with the tool each open a connection, in either
+    // order; both get the same script, and the builder's thread only prewarms.
+    let connection = || {
+        vec![
+            vec![ev_response_created("prewarm"), ev_completed("prewarm")],
+            vec![
+                ev_response_created("resp-1"),
+                ev_custom_tool_call("call-1", "exec", FORWARD_PICTURE),
+                ev_completed("resp-1"),
+            ],
+            vec![
+                ev_response_created("resp-2"),
+                ev_assistant_message("msg-final", "done"),
+                ev_completed("resp-2"),
+            ],
+        ]
+    };
+    let server = responses::start_websocket_server(vec![connection(), connection()]).await;
+    let base_test = code_mode_builder(/*forward*/ false)
+        .build_with_websocket_server(&server)
+        .await?;
+    // Only the thread with the tool talks to the server from here on.
+    base_test.codex.shutdown_and_wait().await?;
+    let test = with_render_tool(base_test).await?;
+    let picture = png(16, 16)?;
+
+    let reports = run_turn(&test, &picture).await?;
+
+    let requests = server.connections().into_iter().flatten().collect::<Vec<_>>();
+    let carried = requests
+        .iter()
+        .filter_map(|request| {
+            request.body_json()["input"]
+                .as_array()?
+                .iter()
+                .find(|item| item["type"] == "custom_tool_call_output" && item["call_id"] == "call-1")
+                .map(output_images)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        carried
+            .iter()
+            .map(|images| images.iter().map(|(_, bytes)| bytes.clone()).collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        vec![vec![picture.clone()]],
+        "one request should carry the exec output with the picture"
+    );
+    assert_eq!(
+        without_item_ids(reports),
+        vec![ModelInputImagesEvent {
+            response_id: Some("resp-2".to_string()),
+            images: vec![exec_image(sha256_hex(&picture), None)],
+        }]
+    );
+    server.shutdown().await;
     Ok(())
 }

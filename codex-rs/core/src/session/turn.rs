@@ -2822,9 +2822,11 @@ async fn try_run_sampling_request(
     let defer_streamed_turn_items_for_contributors =
         !sess.services.extensions.turn_item_contributors().is_empty();
     let mut active_item_is_streaming_to_client = false;
-    // The provider accepted this request once it reports `response.created` or
-    // `response.completed`; the first of them reports the request's new input images.
+    // The request's new input images are reported once, on the first event that shows the
+    // provider consumed its input (model output or `response.completed`), never on
+    // `response.created` alone: `response.failed` can still follow it.
     let mut input_images_reported = false;
+    let mut input_images_response_id: Option<String> = None;
     let receiving_span = trace_span!("receiving_stream");
     let outcome: CodexResult<SamplingRequestResult> = loop {
         let handle_responses = trace_span!(
@@ -2924,17 +2926,30 @@ async fn try_run_sampling_request(
             .record_responses(&handle_responses, &event);
         record_turn_ttft_metric(&turn_context, &event).await;
 
+        if !input_images_reported {
+            match &event {
+                ResponseEvent::Created {
+                    response_id: Some(response_id),
+                } => input_images_response_id = Some(response_id.clone()),
+                ResponseEvent::Completed { response_id, .. } => {
+                    input_images_response_id.get_or_insert_with(|| response_id.clone());
+                }
+                _ => {}
+            }
+            if crate::model_input_images::event_shows_input_consumed(&event) {
+                input_images_reported = true;
+                crate::model_input_images::report_consumed_request(
+                    &sess,
+                    &turn_context,
+                    &prompt.input,
+                    input_images_response_id.take(),
+                )
+                .await;
+            }
+        }
+
         match event {
             ResponseEvent::Created { response_id } => {
-                if !std::mem::replace(&mut input_images_reported, true) {
-                    crate::model_input_images::report_accepted_request(
-                        &sess,
-                        &turn_context,
-                        &prompt.input,
-                        response_id.clone(),
-                    )
-                    .await;
-                }
                 if let Some(response_id) = response_id {
                     turn_context
                         .extension_data
@@ -3250,15 +3265,6 @@ async fn try_run_sampling_request(
             } => {
                 response_completed = true;
                 request_token_usage = token_usage.clone();
-                if !std::mem::replace(&mut input_images_reported, true) {
-                    crate::model_input_images::report_accepted_request(
-                        &sess,
-                        &turn_context,
-                        &prompt.input,
-                        Some(response_id.clone()),
-                    )
-                    .await;
-                }
                 sess.services
                     .analytics_events_client
                     .track_code_mode_tool_call(
