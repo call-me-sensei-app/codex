@@ -156,7 +156,13 @@ impl CodeModeExecuteHandler {
             .session
             .services
             .code_mode_service
-            .take_tool_images(&cell_id, &exec.turn);
+            .take_tool_images(
+                &cell_id,
+                &exec.session,
+                &exec.turn,
+                &step_context.settings.model_info,
+            )
+            .await;
         // Yielded cells keep running, so terminal lifecycle is only emitted
         // here when the first response also ended the runtime.
         if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {

@@ -408,19 +408,32 @@ async fn prepare_image(
     Ok(resize)
 }
 
-pub(crate) fn resize_image(
-    image_url: &str,
-    detail: &mut Option<ImageDetail>,
+/// The detail preparation gives an image, without decoding it: `Ok(None)` for a reference it
+/// passes through unchanged (a file ID or a non-data URL), `Err` when it replaces the image with
+/// a placeholder for its reference or detail alone. A data URL that later fails to decode is still
+/// `Ok` here: decoding fails for every copy of the same bytes alike.
+pub(crate) fn prepared_image_detail(
+    image: &ImageReference,
+    detail: Option<ImageDetail>,
     mode: ImagePreparationMode,
-) -> Result<Option<PreparedInlineImage>, ImagePreparationError> {
+) -> Result<Option<ImageDetailSetting>, ImagePreparationError> {
+    let ImageReference::Inline { image_url } = image else {
+        return Ok(None);
+    };
     if is_remote_image_url(image_url) {
         return Err(ImagePreparationError::RemoteUrlUnsupported);
     }
     if !is_data_url(image_url) {
         return Ok(None);
     }
+    detail_settings(detail, mode).map(|(setting, _)| Some(setting))
+}
 
-    let (effective_detail, image_mode) = match mode {
+fn detail_settings(
+    detail: Option<ImageDetail>,
+    mode: ImagePreparationMode,
+) -> Result<(ImageDetailSetting, PromptImageMode), ImagePreparationError> {
+    Ok(match mode {
         ImagePreparationMode::UnifiedBudget => (
             ImageDetailSetting::Original,
             PromptImageMode::ORIGINAL_DETAIL,
@@ -435,7 +448,22 @@ pub(crate) fn resize_image(
             ),
             Some(ImageDetail::Low) => return Err(ImagePreparationError::UnsupportedLowDetail),
         },
-    };
+    })
+}
+
+pub(crate) fn resize_image(
+    image_url: &str,
+    detail: &mut Option<ImageDetail>,
+    mode: ImagePreparationMode,
+) -> Result<Option<PreparedInlineImage>, ImagePreparationError> {
+    if is_remote_image_url(image_url) {
+        return Err(ImagePreparationError::RemoteUrlUnsupported);
+    }
+    if !is_data_url(image_url) {
+        return Ok(None);
+    }
+
+    let (effective_detail, image_mode) = detail_settings(*detail, mode)?;
     let encoded = load_data_url_for_prompt(image_url, image_mode)?;
     let resize = ((encoded.source_width, encoded.source_height) != (encoded.width, encoded.height))
         .then_some(PreparedImageResize {
