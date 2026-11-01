@@ -163,13 +163,26 @@ nothing a script gave `image()`.
 * Every `exec` or `wait` response for the cell, a yield or the end, appends the
   kept images the turn has not delivered yet (default detail when the tool gave
   none, then the model's detail rules), before truncation, which keeps images.
+  A kept image whose detail image preparation would refuse (`low` on a
+  detail-based model) is appended at the default detail, so it still arrives.
 * Each turn remembers the SHA-256 of the bytes of every listed tool's picture it
   delivered (`core/src/image_digest.rs`; the exact reference when it is not a
-  base64 data URL). A later `image()` of one of them is dropped, so the model
-  gets each picture once. A script that forwards in the same response is
-  unchanged byte for byte; one that forwards after a yield or from another
-  cell finds the picture already on the earlier response. Pictures that did not
-  come from a listed tool are never touched.
+  base64 data URL) and the detail the model got it at. A later `image()` of one
+  of them is dropped unless it asks for a higher detail than the model got
+  (`original` after `high`, where the model takes `original`), so the model gets
+  each picture once and can still zoom in. A script that forwards in the same
+  response is unchanged byte for byte; one that forwards after a yield finds the
+  picture already on the earlier response, and a script's `image()` of a picture
+  any cell still keeps delivers it and drops that cell's copy. Pictures that did
+  not come from a listed tool are never touched.
+* A script's `image()` counts as the delivery only if image preparation keeps it
+  (`image_preparation::prepared_image_detail`, the decision preparation itself
+  uses): a copy preparation replaces with a placeholder never reached the model.
+* The record lasts while the session's history does: it starts over when
+  history is rewritten (compaction, rollback; the history version changes),
+  because the rewritten history may no longer hold the pictures, so a later
+  `image()` of one reaches the model again.
+* Nothing changes for a model without image input.
 * In the script's text, the data URL of a delivered picture becomes
   `[image delivered]`; the rest of the text is unchanged byte for byte, and only
   a data URL whose bytes hash to a delivered picture is replaced, so no content
@@ -290,9 +303,13 @@ Upstream has no equivalent.
 * `codex-rs/core/src/tools/code_mode/tool_images_tests.rs` and
   `codex-rs/core/src/image_digest_tests.rs`: appending, keeping a script's own
   forward unchanged, dropping a repeat across responses and cells, other images
-  left alone, a new turn, the default detail, the placeholder (and that undoing
-  it gives back the text), the bounded store; digests of data URLs and other
-  references. `config_tests.rs`
+  left alone, a new turn, a history rewrite (the record starts over), another
+  cell's forward of a kept picture (delivered once), a forward preparation
+  refuses (the kept copy still arrives), a kept picture at a refused detail
+  (sent at the default), a repeat at a higher detail (passes once), `original`
+  on a model without it (a plain repeat), the default detail, the placeholder
+  (and that undoing it gives back the text), the bounded store; digests of data
+  URLs and other references. `config_tests.rs`
   (`load_config_resolves_code_mode_forward_dynamic_tool_images`): the key.
 * `codex-rs/core/tests/suite/code_mode_tool_images.rs` (the real code-mode host)
   replays recorded Angelo exec cells (`code_mode_tool_images_replay.json`: each
@@ -306,7 +323,8 @@ Upstream has no equivalent.
   each picture once, on the first response after its answer), and 40 of the
   1,328 cells that already forward (every 33rd by rollout path and line: the
   same output item for item, no duplicate); plus a script forwarding after a
-  yield (the yield carries the pictures, the later forward is dropped).
+  yield (the yield carries the pictures, the later forward is dropped), and a
+  model without image input (listing the tool changes nothing).
 
 * `codex-rs/core/src/model_input_images_tests.rs`: once per carrier and digest, positions,
   text-only input, items keyed by call ID or by their picture, per-session sets, the
