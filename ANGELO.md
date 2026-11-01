@@ -199,26 +199,40 @@ request can fail before the provider accepts it, so nothing told Angelo which
 pictures the model actually received: it recorded Codex pictures as "unconfirmed",
 and the release grader could not grade visual answers on Codex.
 
-* On the first `response.created` or `response.completed` of each sampling request
-  (the provider accepted it), core walks that request's input, the exact items
+* On the first event of each sampling request that shows the provider consumed
+  its input (model output: an output item, a text, reasoning or tool-call delta;
+  or `response.completed`), core walks that request's input, the exact items
   sent after image preparation and normalisation, and reports the inline images
-  no earlier accepted request carried: one `ModelInputImages` event, and the v2
+  no earlier consumed request carried: one `ModelInputImages` event, and the v2
   notification `turn/modelInputImages` (always sent; no opt-in, no experimental
-  gate). A request that fails before either event reports nothing; its retry
-  reports the pictures once accepted.
+  gate). `response.created` alone is not proof, since `response.failed` (for
+  example `context_length_exceeded`) can follow it, so a request that fails
+  before any output reports nothing and its retry reports the pictures once
+  consumed. A stream that breaks after output began still reports: the input
+  was consumed. HTTP and websocket streams share this path
+  (`event_shows_input_consumed` in `core/src/model_input_images.rs`, an
+  exhaustive match over the stream's event kinds).
 * Each image is named by the SHA-256 of the bytes sent, its item ID, the call ID of
   the tool output carrying it (in code mode, the `exec` call) and its content
   position. An image is reported once per session per carrier (call ID, else item
   ID) and digest; an image that stays in history is not hashed again (digests are
-  memoized by carrier, position and data-URL length), so a request with no new
-  image costs a walk over its items.
+  memoized by carrier, position and a fingerprint of the data URL: its length and
+  33 sampled 32-byte windows, the first and last included), so a request with no
+  new image costs a walk over its items.
 * When Codex re-encodes a picture (resized to the prompt-image limits, or a
-  format converted), image preparation remembers the source bytes' SHA-256 by the
-  prepared bytes' (a bounded, process-wide table of 4096 entries; the mapping is a
-  fact about content), and the event names it as `sourceSha256`, so the picture
-  still matches the bytes the tool returned. `null` means the request carried the
-  received bytes unchanged, or that this process did not prepare the picture (it
-  was prepared before an app-server restart).
+  format converted), image preparation remembers the source bytes' SHA-256 for
+  the exact bytes it placed in the data URL, keyed by where it placed them
+  (thread, carrier, content position) and by the prepared bytes alone (two
+  bounded, process-wide tables of 4096 entries each), and the event names it as
+  `sourceSha256`, so the picture still matches the bytes the tool returned. Two
+  different sources can re-encode to the same bytes (same pixels, different
+  metadata), so the placement answers first and the prepared bytes only when one
+  source ever produced them; an ambiguous answer is never given. `null` means
+  the request carried the received bytes unchanged, that this process did not
+  prepare the picture (it was prepared before an app-server restart), or that
+  the source is ambiguous (the same prepared bytes from two sources, found where
+  preparation did not record it, or at a reused position of a message without an
+  item ID).
 * With the tool-image delivery patch above, the event lists exactly what entered
   the model's input after its append and dedupe: a picture appended to an `exec`
   or `wait` output is reported under that call's ID, once, and a repeat the turn
@@ -228,7 +242,7 @@ and the release grader could not grade visual answers on Codex.
   carries hashes only, never image bytes.
 * Not reported: images sent as file references (`file_id`; the app-server's
   attachment store keeps images inline), and compaction requests, which are not
-  sampling requests. After a resume the first accepted request reports the
+  sampling requests. After a resume the first consumed request reports the
   pictures in the resumed history again: the record of what was reported lives in
   the session.
 
@@ -315,13 +329,18 @@ Upstream has no equivalent.
 * `codex-rs/core/src/model_input_images_tests.rs`: once per carrier and digest, positions,
   text-only input, items keyed by call ID or by their picture, per-session sets, the
   source of a re-encoded picture, no entry for unchanged bytes, the bounded source
-  table, and data-URL decoding.
+  tables, two sources of identical prepared bytes each named at its placement (none
+  where unrecorded), the unique-source fallback, a placement with two sources naming
+  none, same-length pictures told apart by the memo, and which stream events prove
+  the input was consumed.
 * `codex-rs/core/tests/suite/model_input_images.rs` (the real code-mode host, a dynamic
-  tool returning a PNG): a forwarded picture is reported once after `response.created`;
+  tool returning a PNG): a forwarded picture is reported once when the model answers;
   a script that only does `text(r)` reports nothing; a resized picture's `sourceSha256`
-  is the returned PNG's hash; a request that fails before `response.created` reports
-  nothing and its successful retry reports once; a picture carried by two requests is
-  reported by the first only.
+  is the returned PNG's hash; a request that fails before `response.created`, or after it
+  but before any output, reports nothing and its successful retry reports once; a request
+  rejected after `response.created` (`context_length_exceeded`) reports nothing; output
+  before a broken stream reports once and the retry nothing; the websocket transport
+  reports once; a picture carried by two requests is reported by the first only.
 * `codex-rs/app-server/tests/suite/v2/model_input_images.rs`: `turn/modelInputImages`
   reaches a v2 client with the image's hash.
 
