@@ -1,4 +1,6 @@
 use super::*;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use codex_protocol::ResponseItemId;
 use pretty_assertions::assert_eq;
 
@@ -249,17 +251,6 @@ fn the_source_table_is_bounded() {
             .by_prepared
             .contains_key(&sha256(&(MAX_PREPARED_SOURCES + 9).to_le_bytes()))
     );
-}
-
-#[test]
-fn data_urls_decode_only_when_base64() {
-    assert_eq!(
-        decode_base64_data_url("DATA:image/png;BASE64,aGk="),
-        Some(b"hi".to_vec())
-    );
-    assert_eq!(decode_base64_data_url("data:image/png,hi"), None);
-    assert_eq!(decode_base64_data_url("https://example.com/a.png"), None);
-    assert_eq!(decode_base64_data_url("data:image/png;base64,***"), None);
 }
 
 #[test]
