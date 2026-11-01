@@ -49,14 +49,17 @@ fn result(items: &[&str], millis: u64) -> RuntimeResponse {
     }
 }
 
+/// One scripted wait: its outcome, and the host call it answers first, if any.
+type ScriptedWait = (Result<WaitOutcome, String>, Option<PendingHostCall>);
+
 /// A scripted host: each wait returns the next outcome and may first answer a host call.
 struct ScriptedWaits {
-    outcomes: RefCell<VecDeque<(Result<WaitOutcome, String>, Option<PendingHostCall>)>>,
+    outcomes: RefCell<VecDeque<ScriptedWait>>,
     periods: RefCell<Vec<Duration>>,
 }
 
 impl ScriptedWaits {
-    fn new(outcomes: Vec<(Result<WaitOutcome, String>, Option<PendingHostCall>)>) -> Self {
+    fn new(outcomes: Vec<ScriptedWait>) -> Self {
         Self {
             outcomes: RefCell::new(outcomes.into()),
             periods: RefCell::new(Vec::new()),
