@@ -8,7 +8,7 @@ latest stable release: each new one gets a branch `angelo/<tag>` with these
 patches carried over. The previous base, `rust-v0.162.0-alpha.17.2`, is on
 `angelo/cache-affinity-key`.
 
-The fork carries five patches and will be retired as soon as upstream Codex
+The fork carries six patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -163,31 +163,86 @@ nothing a script gave `image()`.
 * Every `exec` or `wait` response for the cell, a yield or the end, appends the
   kept images the turn has not delivered yet (default detail when the tool gave
   none, then the model's detail rules), before truncation, which keeps images.
-  A kept image whose detail image preparation would refuse (`low` on a
-  detail-based model) is appended at the default detail, so it still arrives.
 * Each turn remembers the SHA-256 of the bytes of every listed tool's picture it
   delivered (`core/src/image_digest.rs`; the exact reference when it is not a
-  base64 data URL) and the detail the model got it at. A later `image()` of one
-  of them is dropped unless it asks for a higher detail than the model got
-  (`original` after `high`, where the model takes `original`), so the model gets
-  each picture once and can still zoom in. A script that forwards in the same
-  response is unchanged byte for byte; one that forwards after a yield finds the
-  picture already on the earlier response, and a script's `image()` of a picture
-  any cell still keeps delivers it and drops that cell's copy. Pictures that did
-  not come from a listed tool are never touched.
-* A script's `image()` counts as the delivery only if image preparation keeps it
-  (`image_preparation::prepared_image_detail`, the decision preparation itself
-  uses): a copy preparation replaces with a placeholder never reached the model.
-* The record lasts while the session's history does: it starts over when
-  history is rewritten (compaction, rollback; the history version changes),
-  because the rewritten history may no longer hold the pictures, so a later
-  `image()` of one reaches the model again.
-* Nothing changes for a model without image input.
+  base64 data URL). A later `image()` of one of them is dropped, so the model
+  gets each picture once. A script that forwards in the same response is
+  unchanged byte for byte; one that forwards after a yield or from another
+  cell finds the picture already on the earlier response. Pictures that did not
+  come from a listed tool are never touched.
 * In the script's text, the data URL of a delivered picture becomes
   `[image delivered]`; the rest of the text is unchanged byte for byte, and only
   a data URL whose bytes hash to a delivered picture is replaced, so no content
   is lost.
 * The code-mode host is unchanged.
+
+Upstream has no equivalent.
+
+## The patch: proof that a picture reached the model (`turn/modelInputImages`)
+
+Angelo returns pictures from its dynamic tools (renders, viewport captures). In code
+mode the model's script decides whether to forward one with `image()`, and a model
+request can fail before the provider accepts it, so nothing told Angelo which
+pictures the model actually received: it recorded Codex pictures as "unconfirmed",
+and the release grader could not grade visual answers on Codex.
+
+* On the first event of each sampling request that shows the provider consumed
+  its input (model output: an output item, a text, reasoning or tool-call delta;
+  or `response.completed`), core walks that request's input, the exact items
+  sent after image preparation and normalisation, and reports the inline images
+  no earlier consumed request carried: one `ModelInputImages` event, and the v2
+  notification `turn/modelInputImages` (always sent; no opt-in, no experimental
+  gate). `response.created` alone is not proof, since `response.failed` (for
+  example `context_length_exceeded`) can follow it, so a request that fails
+  before any output reports nothing and its retry reports the pictures once
+  consumed. A stream that breaks after output began still reports: the input
+  was consumed. HTTP and websocket streams share this path
+  (`event_shows_input_consumed` in `core/src/model_input_images.rs`, an
+  exhaustive match over the stream's event kinds).
+* Each image is named by the SHA-256 of the bytes sent, its item ID, the call ID of
+  the tool output carrying it (in code mode, the `exec` call) and its content
+  position. An image is reported once per session per carrier (call ID, else item
+  ID) and digest; an image that stays in history is not hashed again (digests are
+  memoized by carrier, position and a fingerprint of the data URL: its length and
+  33 sampled 32-byte windows, the first and last included), so a request with no
+  new image costs a walk over its items.
+* When Codex re-encodes a picture (resized to the prompt-image limits, or a
+  format converted), image preparation remembers the source bytes' SHA-256 for
+  the exact bytes it placed in the data URL, keyed by where it placed them
+  (thread, carrier, content position) and by the prepared bytes alone (two
+  bounded, process-wide tables of 4096 entries each), and the event names it as
+  `sourceSha256`, so the picture still matches the bytes the tool returned. Two
+  different sources can re-encode to the same bytes (same pixels, different
+  metadata), so the placement answers first and the prepared bytes only when one
+  source ever produced them; an ambiguous answer is never given. `null` means
+  the request carried the received bytes unchanged, that this process did not
+  prepare the picture (it was prepared before an app-server restart), or that
+  the source is ambiguous (the same prepared bytes from two sources, found where
+  preparation did not record it, or at a reused position of a message without an
+  item ID).
+* With the tool-image delivery patch above, the event lists exactly what entered
+  the model's input after its append and dedupe: a picture appended to an `exec`
+  or `wait` output is reported under that call's ID, once, and a repeat the turn
+  dropped never reaches a request, so it is never reported. Both patches name a
+  picture by the same digest (`core/src/image_digest.rs`).
+* The event is persisted in the rollout so offline graders can read it. It
+  carries hashes only, never image bytes.
+* Not reported: images sent as file references (`file_id`; the app-server's
+  attachment store keeps images inline), and compaction requests, which are not
+  sampling requests. After a resume the first consumed request reports the
+  pictures in the resumed history again: the record of what was reported lives in
+  the session.
+
+Example, as a v2 client receives it:
+
+```json
+{"method": "turn/modelInputImages",
+ "params": {"threadId": "019a...", "turnId": "019a...", "responseId": "resp_68e...",
+            "images": [{"itemId": "ctco_019a...", "callId": "call_Qm3...",
+                        "contentIndex": 1,
+                        "sha256": "9f2c...e1",
+                        "sourceSha256": "41aa...07"}]}}
+```
 
 Upstream has no equivalent.
 
@@ -235,13 +290,9 @@ Upstream has no equivalent.
 * `codex-rs/core/src/tools/code_mode/tool_images_tests.rs` and
   `codex-rs/core/src/image_digest_tests.rs`: appending, keeping a script's own
   forward unchanged, dropping a repeat across responses and cells, other images
-  left alone, a new turn, a history rewrite (the record starts over), another
-  cell's forward of a kept picture (delivered once), a forward preparation
-  refuses (the kept copy still arrives), a kept picture at a refused detail
-  (sent at the default), a repeat at a higher detail (passes once), `original`
-  on a model without it (a plain repeat), the default detail, the placeholder
-  (and that undoing it gives back the text), the bounded store; digests of data
-  URLs and other references. `config_tests.rs`
+  left alone, a new turn, the default detail, the placeholder (and that undoing
+  it gives back the text), the bounded store; digests of data URLs and other
+  references. `config_tests.rs`
   (`load_config_resolves_code_mode_forward_dynamic_tool_images`): the key.
 * `codex-rs/core/tests/suite/code_mode_tool_images.rs` (the real code-mode host)
   replays recorded Angelo exec cells (`code_mode_tool_images_replay.json`: each
@@ -255,10 +306,29 @@ Upstream has no equivalent.
   each picture once, on the first response after its answer), and 40 of the
   1,328 cells that already forward (every 33rd by rollout path and line: the
   same output item for item, no duplicate); plus a script forwarding after a
-  yield (the yield carries the pictures, the later forward is dropped), and a
-  model without image input (listing the tool changes nothing).
+  yield (the yield carries the pictures, the later forward is dropped).
 
-Run them with `RUST_MIN_STACK=8388608`, as upstream CI does.
+* `codex-rs/core/src/model_input_images_tests.rs`: once per carrier and digest, positions,
+  text-only input, items keyed by call ID or by their picture, per-session sets, the
+  source of a re-encoded picture, no entry for unchanged bytes, the bounded source
+  tables, two sources of identical prepared bytes each named at its placement (none
+  where unrecorded), the unique-source fallback, a placement with two sources naming
+  none, same-length pictures told apart by the memo, and which stream events prove
+  the input was consumed.
+* `codex-rs/core/tests/suite/model_input_images.rs` (the real code-mode host, a dynamic
+  tool returning a PNG): a forwarded picture is reported once when the model answers;
+  a script that only does `text(r)` reports nothing; a resized picture's `sourceSha256`
+  is the returned PNG's hash; a request that fails before `response.created`, or after it
+  but before any output, reports nothing and its successful retry reports once; a request
+  rejected after `response.created` (`context_length_exceeded`) reports nothing; output
+  before a broken stream reports once and the retry nothing; the websocket transport
+  reports once; a picture carried by two requests is reported by the first only.
+* `codex-rs/app-server/tests/suite/v2/model_input_images.rs`: `turn/modelInputImages`
+  reaches a v2 client with the image's hash.
+
+Run them with `RUST_MIN_STACK=8388608`, as upstream CI does. The code-mode suites need
+the `codex-code-mode-host` binary: build it, or point `CARGO_BIN_EXE_codex_code_mode_host`
+at the upstream release's host.
 
 ## Building
 
@@ -284,7 +354,8 @@ works unchanged; building it here also needs the prebuilt V8 archive that the
 When upstream ships equivalents, Angelo switches back to the upstream Codex
 CLI and this branch is no longer maintained. Until then, check each new
 release for them: `git grep -n cacheAffinityKey <tag> -- codex-rs/app-server-protocol`,
-the `responses_request_compression` function in `codex-rs/core/src/client.rs`, and
+the `responses_request_compression` function in `codex-rs/core/src/client.rs`,
 whether a yield in `codex-rs/core/src/tools/code_mode/` still reaches the model
-while a dynamic tool call is unanswered, and whether a nested tool's images
-reach the model without the script calling `image()`.
+while a dynamic tool call is unanswered, whether a nested tool's images reach the
+model without the script calling `image()`, and whether the app-server protocol has
+a notification that reports the images a model request carried.
