@@ -1589,7 +1589,7 @@ pub enum EventMsg {
     ModelVerification(ModelVerificationEvent),
 
     /// Inline images that reached the model for the first time in this session: they were in
-    /// the input of a sampling request the provider accepted.
+    /// the input of a sampling request the provider consumed.
     ModelInputImages(ModelInputImagesEvent),
 
     /// Backend moderation metadata intended for first-party turn presentation.
@@ -2419,18 +2419,18 @@ pub struct ModelVerificationEvent {
     pub verifications: Vec<ModelVerification>,
 }
 
-/// Inline images newly in the input of a sampling request the provider accepted (it answered
-/// with `response.created` or `response.completed`). Each image is reported once per session,
-/// the first time an accepted request carries it; a request that fails before either event
-/// reports nothing.
+/// Inline images newly in the input of a sampling request the provider consumed (it sent model
+/// output or `response.completed`; `response.created` alone is not enough, since the request can
+/// still fail after it). Each image is reported once per session, the first time a consumed
+/// request carries it; a request that fails before any output reports nothing.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
 pub struct ModelInputImagesEvent {
-    /// The provider's response ID for the accepted request, when it sent one.
+    /// The provider's response ID for the consumed request, when it sent one.
     pub response_id: Option<String>,
     pub images: Vec<ModelInputImage>,
 }
 
-/// One inline image in an accepted sampling request.
+/// One inline image in a consumed sampling request.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
 pub struct ModelInputImage {
     /// ID of the conversation item carrying the image (a message or a tool call output).
@@ -2442,8 +2442,9 @@ pub struct ModelInputImage {
     /// Lowercase hex SHA-256 of the image bytes the request carried.
     pub sha256: String,
     /// Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to
-    /// resize or convert it). Absent when the request carried the received bytes unchanged, or
-    /// when this session did not prepare the image.
+    /// resize or convert it). Absent when the request carried the received bytes unchanged, when
+    /// this session did not prepare the image, or when two different sources produced the same
+    /// prepared bytes and the image's placement does not tell which.
     pub source_sha256: Option<String>,
 }
 
