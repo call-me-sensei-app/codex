@@ -11700,7 +11700,7 @@
       "type": "object"
     },
     "ModelInputImage": {
-      "description": "One inline image in an accepted model request.",
+      "description": "One inline image in a consumed model request.",
       "properties": {
         "callId": {
           "description": "Call ID of the tool call output carrying the image; null for message images. In code mode this is the `exec` call whose script forwarded the image.",
@@ -11727,7 +11727,7 @@
           "type": "string"
         },
         "sourceSha256": {
-          "description": "Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to resize or convert it). Null when the request carried the received bytes unchanged, or when this session did not prepare the image.",
+          "description": "Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to resize or convert it). Null when the request carried the received bytes unchanged, when this session did not prepare the image, or when two different sources produced the same prepared bytes and the image's placement does not tell which.",
           "type": [
             "string",
             "null"
@@ -11742,7 +11742,7 @@
     },
     "ModelInputImagesNotification": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Notification that inline images reached the model for the first time in this thread's session: they were in the input of a model request the provider accepted (it answered with `response.created` or `response.completed`). Each image is reported once, the first time an accepted request carries it; a request that fails before either event reports nothing. It carries hashes only, never image bytes.",
+      "description": "Notification that inline images reached the model for the first time in this thread's session: they were in the input of a model request the provider consumed (it sent model output or `response.completed`; `response.created` alone is not enough, since the request can still fail after it). Each image is reported once, the first time a consumed request carries it; a request that fails before any output reports nothing. It carries hashes only, never image bytes.",
       "properties": {
         "images": {
           "items": {
@@ -11751,7 +11751,7 @@
           "type": "array"
         },
         "responseId": {
-          "description": "The provider's response ID for the accepted request, when it sent one.",
+          "description": "The provider's response ID for the consumed request, when it sent one.",
           "type": [
             "string",
             "null"
