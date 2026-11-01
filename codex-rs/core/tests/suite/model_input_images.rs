@@ -51,15 +51,27 @@ use std::time::Duration;
 const FORWARD_PICTURE: &str = "const r = await tools.render_view({});\nimage(r);";
 
 async fn code_mode_test_with_render_tool(server: &wiremock::MockServer) -> Result<TestCodex> {
+    code_mode_test_with_render_tool_forwarding(server, /*forward*/ false).await
+}
+
+/// `forward`: list `render_view` in `code_mode_forward_dynamic_tool_images`, so its pictures
+/// reach the model whether or not the script forwards them.
+async fn code_mode_test_with_render_tool_forwarding(
+    server: &wiremock::MockServer,
+    forward: bool,
+) -> Result<TestCodex> {
     let mut builder = test_codex()
         .with_model_info_override("gpt-5.5", |model_info| {
             model_info.tool_mode = Some(ToolMode::CodeMode);
         })
-        .with_config(|config| {
+        .with_config(move |config| {
             config
                 .features
                 .enable(Feature::CodeMode)
                 .expect("code mode should be enabled");
+            if forward {
+                config.code_mode.forward_dynamic_tool_images = vec!["render_view".to_string()];
+            }
         });
     let base_test = builder.build_with_auto_env(server).await?;
     let new_thread = base_test
@@ -104,15 +116,29 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The bytes of every input image in `call_id`'s exec output, as the request carried them.
 fn exec_output_image_bytes(request: &responses::ResponsesRequest, call_id: &str) -> Vec<Vec<u8>> {
+    exec_output_images(request, call_id)
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .collect()
+}
+
+/// Each input image in `call_id`'s exec output: its position in the output and its bytes.
+fn exec_output_images(request: &responses::ResponsesRequest, call_id: &str) -> Vec<(u32, Vec<u8>)> {
     let output = request.custom_tool_call_output(call_id);
     output["output"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|item| item["type"] == "input_image")
-        .filter_map(|item| item["image_url"].as_str())
-        .filter_map(|url| url.split_once(','))
-        .filter_map(|(_, payload)| BASE64_STANDARD.decode(payload).ok())
+        .enumerate()
+        .filter(|(_, item)| item["type"] == "input_image")
+        .filter_map(|(index, item)| Some((index, item["image_url"].as_str()?)))
+        .filter_map(|(index, url)| Some((index, url.split_once(',')?.1)))
+        .filter_map(|(index, payload)| {
+            Some((
+                u32::try_from(index).ok()?,
+                BASE64_STANDARD.decode(payload).ok()?,
+            ))
+        })
         .collect()
 }
 
@@ -358,6 +384,101 @@ async fn a_picture_in_history_is_reported_by_its_first_request_only() -> Result<
         vec![ModelInputImagesEvent {
             response_id: Some("resp-2".to_string()),
             images: vec![exec_image(sha256_hex(&picture), None)],
+        }]
+    );
+    Ok(())
+}
+
+/// With the tool-image delivery patch: a script that never calls `image()` still gets the
+/// listed tool's picture into the model's input, appended to the exec output, and the event
+/// lists it exactly once, under the exec call that carried it, even though a later request
+/// carries it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_forwarded_picture_is_reported_once_under_its_exec_call() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let test = code_mode_test_with_render_tool_forwarding(&server, /*forward*/ true).await?;
+    mount_exec_call(
+        &server,
+        "const r = await tools.render_view({});\ntext(\"rendered\");",
+    )
+    .await;
+    let second_request = responses::mount_sse_once(
+        &server,
+        sse(vec![
+            ev_response_created("resp-2"),
+            ev_custom_tool_call("call-2", "exec", "text(\"noted\");"),
+            ev_completed("resp-2"),
+        ]),
+    )
+    .await;
+    let third_request = mount_final_answer(&server, "resp-3").await;
+    let picture = png(16, 16)?;
+
+    let reports = run_turn(&test, &picture).await?;
+
+    let second = second_request.single_request();
+    let delivered = exec_output_images(&second, "call-1");
+    assert_eq!(
+        delivered
+            .iter()
+            .map(|(_, bytes)| bytes.clone())
+            .collect::<Vec<_>>(),
+        vec![picture.clone()],
+        "the picture should be appended once"
+    );
+    assert_eq!(
+        exec_output_image_bytes(&third_request.single_request(), "call-1"),
+        vec![picture.clone()]
+    );
+    assert_eq!(
+        without_item_ids(reports),
+        vec![ModelInputImagesEvent {
+            response_id: Some("resp-2".to_string()),
+            images: vec![ModelInputImage {
+                item_id: None,
+                call_id: Some("call-1".to_string()),
+                content_index: delivered[0].0,
+                sha256: sha256_hex(&picture),
+                source_sha256: None,
+            }],
+        }]
+    );
+    Ok(())
+}
+
+/// With delivery on and a script that also forwards: the picture enters the input once (the
+/// turn's dedupe), and the event lists it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_both_forwarded_and_listed_is_reported_once() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = responses::start_mock_server().await;
+    let test = code_mode_test_with_render_tool_forwarding(&server, /*forward*/ true).await?;
+    mount_exec_call(&server, FORWARD_PICTURE).await;
+    let final_request = mount_final_answer(&server, "resp-2").await;
+    let picture = png(16, 16)?;
+
+    let reports = run_turn(&test, &picture).await?;
+
+    let delivered = exec_output_images(&final_request.single_request(), "call-1");
+    assert_eq!(
+        delivered
+            .iter()
+            .map(|(_, bytes)| bytes.clone())
+            .collect::<Vec<_>>(),
+        vec![picture.clone()]
+    );
+    assert_eq!(
+        without_item_ids(reports),
+        vec![ModelInputImagesEvent {
+            response_id: Some("resp-2".to_string()),
+            images: vec![ModelInputImage {
+                item_id: None,
+                call_id: Some("call-1".to_string()),
+                content_index: delivered[0].0,
+                sha256: sha256_hex(&picture),
+                source_sha256: None,
+            }],
         }]
     );
     Ok(())
