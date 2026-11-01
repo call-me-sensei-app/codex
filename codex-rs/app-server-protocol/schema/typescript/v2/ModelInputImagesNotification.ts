@@ -5,13 +5,14 @@ import type { ModelInputImage } from "./ModelInputImage";
 
 /**
  * Notification that inline images reached the model for the first time in this thread's
- * session: they were in the input of a model request the provider accepted (it answered with
- * `response.created` or `response.completed`). Each image is reported once, the first time an
- * accepted request carries it; a request that fails before either event reports nothing.
+ * session: they were in the input of a model request the provider consumed (it sent model
+ * output or `response.completed`; `response.created` alone is not enough, since the request can
+ * still fail after it). Each image is reported once, the first time a consumed request carries
+ * it; a request that fails before any output reports nothing.
  * It carries hashes only, never image bytes.
  */
 export type ModelInputImagesNotification = { threadId: string, turnId: string,
 /**
- * The provider's response ID for the accepted request, when it sent one.
+ * The provider's response ID for the consumed request, when it sent one.
  */
 responseId: string | null, images: Array<ModelInputImage>, };
