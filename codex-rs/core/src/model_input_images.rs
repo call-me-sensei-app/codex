@@ -18,8 +18,6 @@ use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
@@ -28,13 +26,13 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ModelInputImage;
 use codex_protocol::protocol::ModelInputImagesEvent;
-use sha2::Digest;
-use sha2::Sha256;
 
+use crate::image_digest::Sha256Digest;
+use crate::image_digest::data_url_sha256;
+use crate::image_digest::decode_base64_data_url;
+use crate::image_digest::sha256;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-
-pub(crate) type Sha256Digest = [u8; 32];
 
 /// Re-encoded pictures whose source is remembered. Far more than one session prepares between
 /// the preparation of a picture and its first accepted request; 64 bytes per entry.
@@ -336,31 +334,6 @@ fn visit_tool_output<'a>(
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.is_empty())
-}
-
-/// SHA-256 of the bytes of a base64 `data:` URL; None for any other URL.
-pub(crate) fn data_url_sha256(image_url: &str) -> Option<Sha256Digest> {
-    decode_base64_data_url(image_url).map(|bytes| sha256(&bytes))
-}
-
-/// The bytes of a base64 `data:` URL, the only inline form image preparation keeps.
-pub(crate) fn decode_base64_data_url(image_url: &str) -> Option<Vec<u8>> {
-    let rest = image_url
-        .get(.."data:".len())
-        .filter(|prefix| prefix.eq_ignore_ascii_case("data:"))
-        .and_then(|_| image_url.get("data:".len()..))?;
-    let (metadata, payload) = rest.split_once(',')?;
-    if !metadata
-        .split(';')
-        .any(|part| part.eq_ignore_ascii_case("base64"))
-    {
-        return None;
-    }
-    BASE64_STANDARD.decode(payload).ok()
-}
-
-pub(crate) fn sha256(bytes: &[u8]) -> Sha256Digest {
-    Sha256::digest(bytes).into()
 }
 
 /// Lowercase hex, as the event reports digests.
