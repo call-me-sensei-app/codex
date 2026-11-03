@@ -454,7 +454,7 @@ fn submit_nested_tool(
     let tool_name = tool_name.with_default_namespace();
     // A listed dynamic tool's images are kept for the cell's next response (`tool_images`).
     let captures_images = host_call_hold::is_listed_dynamic_tool(
-        &step_context.turn.dynamic_tools,
+        &step_context.dynamic_tools,
         &step_context
             .turn
             .config

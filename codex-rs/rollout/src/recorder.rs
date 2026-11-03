@@ -120,6 +120,7 @@ pub enum RolloutRecorderParams {
         history_base: Option<HistoryPosition>,
         subagent_history_start_ordinal: Option<u64>,
         initial_window_id: Option<String>,
+        cache_affinity_key: Option<String>,
     },
     Resume {
         path: PathBuf,
@@ -241,6 +242,7 @@ impl RolloutRecorderParams {
             history_base: None,
             subagent_history_start_ordinal: None,
             initial_window_id: None,
+            cache_affinity_key: None,
         }
     }
 
@@ -374,6 +376,18 @@ impl RolloutRecorderParams {
         } = &mut self
         {
             *window_id = Some(initial_window_id);
+        }
+        self
+    }
+
+    /// Persist a client-supplied prompt-cache routing key in the session metadata.
+    pub fn with_cache_affinity_key(mut self, cache_affinity_key: Option<String>) -> Self {
+        if let Self::Create {
+            cache_affinity_key: key,
+            ..
+        } = &mut self
+        {
+            *key = cache_affinity_key;
         }
         self
     }
@@ -948,6 +962,7 @@ impl RolloutRecorder {
                 history_base,
                 subagent_history_start_ordinal,
                 initial_window_id,
+                cache_affinity_key,
             } => {
                 let ordinal_state =
                     RolloutOrdinalState::for_new_rollout(history_mode, history_base);
@@ -996,6 +1011,7 @@ impl RolloutRecorder {
                     subagent_history_start_ordinal,
                     multi_agent_version,
                     context_window: initial_window_id.map(SessionContextWindow::new),
+                    cache_affinity_key,
                 };
 
                 RolloutWriterState {

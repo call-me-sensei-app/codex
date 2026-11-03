@@ -2776,6 +2776,8 @@ async fn try_run_sampling_request(
         .instrument(trace_span!("stream_request"))
         .or_cancel(&cancellation_token)
         .await?;
+    // After the request is out: a new picture's hash must not delay it.
+    let mut input_images = crate::model_input_images::request_images(&sess, &prompt.input);
     drop(prompt);
     let mut stream = match stream {
         Ok(stream) => stream,
@@ -2941,7 +2943,7 @@ async fn try_run_sampling_request(
                 crate::model_input_images::report_consumed_request(
                     &sess,
                     &turn_context,
-                    &prompt.input,
+                    std::mem::take(&mut input_images),
                     input_images_response_id.take(),
                 )
                 .await;

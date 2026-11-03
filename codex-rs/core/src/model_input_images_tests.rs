@@ -210,11 +210,14 @@ fn a_re_encoded_picture_names_its_source() {
     record_prepared_image_source(placement("call-1", 1), &data_url(source), prepared);
 
     let tracker = ModelInputImageTracker::default();
-    let reported = tracker.take_new_images(THREAD, &[tool_output_with_images(
-        Some("ctco_1"),
-        "call-1",
-        &[prepared],
-    )]);
+    let reported = tracker.take_new_images(
+        THREAD,
+        &[tool_output_with_images(
+            Some("ctco_1"),
+            "call-1",
+            &[prepared],
+        )],
+    );
     assert_eq!(
         reported,
         vec![ModelInputImage {
@@ -305,9 +308,20 @@ fn an_unrecorded_placement_falls_back_to_a_unique_source() {
 #[test]
 fn a_placement_with_two_sources_names_none() {
     let prepared = b"re-encoded twice at one place (two_sources test)";
-    record_prepared_image_source(placement("", 1), &data_url(b"first (two_sources)"), prepared);
-    record_prepared_image_source(placement("", 1), &data_url(b"second (two_sources)"), prepared);
-    assert_eq!(prepared_image_source(placement("", 1), &sha256(prepared)), None);
+    record_prepared_image_source(
+        placement("", 1),
+        &data_url(b"first (two_sources)"),
+        prepared,
+    );
+    record_prepared_image_source(
+        placement("", 1),
+        &data_url(b"second (two_sources)"),
+        prepared,
+    );
+    assert_eq!(
+        prepared_image_source(placement("", 1), &sha256(prepared)),
+        None
+    );
 }
 
 #[test]
@@ -321,8 +335,14 @@ fn the_source_table_is_bounded() {
         );
     }
     for table in [
-        (sources.by_placement.sources.len(), sources.by_placement.order.len()),
-        (sources.by_prepared.sources.len(), sources.by_prepared.order.len()),
+        (
+            sources.by_placement.sources.len(),
+            sources.by_placement.order.len(),
+        ),
+        (
+            sources.by_prepared.sources.len(),
+            sources.by_prepared.order.len(),
+        ),
     ] {
         assert_eq!(table, (MAX_PREPARED_SOURCES, MAX_PREPARED_SOURCES));
     }
@@ -411,9 +431,18 @@ fn a_same_length_picture_at_a_reported_position_is_new() {
     for picture in [&base, &late, &early] {
         let reported = tracker.take_new_images(
             THREAD,
-            &[tool_output_with_images(Some("ctco_1"), "call-1", &[picture.as_slice()])],
+            &[tool_output_with_images(
+                Some("ctco_1"),
+                "call-1",
+                &[picture.as_slice()],
+            )],
         );
-        seen.push(reported.into_iter().map(|image| image.sha256).collect::<Vec<_>>());
+        seen.push(
+            reported
+                .into_iter()
+                .map(|image| image.sha256)
+                .collect::<Vec<_>>(),
+        );
     }
     assert_eq!(
         seen,
@@ -430,7 +459,11 @@ fn the_fingerprint_covers_both_ends_of_a_long_url() {
     let url = data_url(&vec![1u8; 300_000]);
     let mut changed_end = url.clone().into_bytes();
     let last = changed_end.len() - 3;
-    changed_end[last] = if changed_end[last] == b'A' { b'B' } else { b'A' };
+    changed_end[last] = if changed_end[last] == b'A' {
+        b'B'
+    } else {
+        b'A'
+    };
     let changed_end = String::from_utf8(changed_end).expect("ascii");
     assert_eq!(url.len(), changed_end.len());
     assert_ne!(url_fingerprint(&url), url_fingerprint(&changed_end));

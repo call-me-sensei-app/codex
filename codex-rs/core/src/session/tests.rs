@@ -299,6 +299,7 @@ impl StepContext {
                 active: turn.realtime_active,
                 mode_instructions: None,
             },
+            dynamic_tools: Arc::from(Vec::new()),
             turn: Arc::clone(&turn),
             inherited_environments: environments.clone(),
             environments,

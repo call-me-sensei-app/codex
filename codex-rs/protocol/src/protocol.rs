@@ -3467,6 +3467,13 @@ pub struct SessionMeta {
     /// Initial context-window identity for consumers that tail rollout JSONL before compaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<SessionContextWindow>,
+    /// Client-supplied prompt-cache routing key chosen when this thread was created.
+    ///
+    /// When present, model requests send it as `prompt_cache_key` and the
+    /// `session-id` header instead of `session_id`; every other identity stays
+    /// the thread's own. Absent for threads created without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_affinity_key: Option<String>,
 }
 
 impl Default for SessionMeta {
@@ -3501,6 +3508,7 @@ impl Default for SessionMeta {
             subagent_history_start_ordinal: None,
             multi_agent_version: None,
             context_window: None,
+            cache_affinity_key: None,
         }
     }
 }

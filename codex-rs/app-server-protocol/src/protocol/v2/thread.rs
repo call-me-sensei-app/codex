@@ -153,13 +153,12 @@ pub struct ThreadStartParams {
     #[experimental("thread/start.selectedCapabilityRoots")]
     #[ts(optional = nullable)]
     pub selected_capability_roots: Option<Vec<SelectedCapabilityRoot>>,
-    /// Prompt-cache key for this thread's model requests: 1-64 visible ASCII
-    /// characters. When set, it is sent as the Responses `prompt_cache_key`
-    /// and `session-id` header instead of the key Codex derives from the
-    /// thread, so new threads that share a key and an identical prompt prefix
-    /// can reuse the cached prefix. The thread ID stays the thread's identity
-    /// everywhere else. The key is not persisted: pass it again on
-    /// `thread/resume`.
+    /// Stable prompt-cache routing key for this thread's model requests: 1-64
+    /// visible ASCII characters. When set, it replaces the thread ID as the
+    /// Responses `prompt_cache_key` and `session-id` header, so new threads that
+    /// share a key and an identical prompt prefix can reuse the cached prefix.
+    /// The thread ID stays the thread's identity everywhere else. Durable
+    /// threads persist the key for `thread/resume`.
     #[experimental("thread/start.cacheAffinityKey")]
     #[ts(optional = nullable)]
     pub cache_affinity_key: Option<String>,
@@ -438,9 +437,11 @@ pub struct ThreadResumeParams {
     #[experimental("thread/resume.initialTurnsPage")]
     #[ts(optional = nullable)]
     pub initial_turns_page: Option<ThreadResumeInitialTurnsPageParams>,
-    /// Prompt-cache key for the resumed session (see
-    /// `thread/start.cacheAffinityKey`). Omitted: the key Codex derives from
-    /// the thread. Ignored when the thread is already loaded.
+    /// Prompt-cache routing key for the resumed session, replacing the key the
+    /// thread was created with (see `thread/start.cacheAffinityKey`). Omitted
+    /// keeps the stored key, or the thread ID when it has none. The replacement
+    /// is not persisted; pass it on every resume. Ignored when the thread is
+    /// already loaded.
     #[experimental("thread/resume.cacheAffinityKey")]
     #[ts(optional = nullable)]
     pub cache_affinity_key: Option<String>,
@@ -661,8 +662,9 @@ pub struct ThreadForkParams {
     #[experimental("thread/fork.deferGoalContinuation")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defer_goal_continuation: bool,
-    /// Prompt-cache key for the fork (see `thread/start.cacheAffinityKey`).
-    /// Omitted: the key Codex derives for a fork.
+    /// Prompt-cache routing key for the fork (see `thread/start.cacheAffinityKey`).
+    /// A durable fork persists it. Omitted: an ephemeral fork routes by its
+    /// parent's key (or the parent's ID), any other fork by its own thread ID.
     #[experimental("thread/fork.cacheAffinityKey")]
     #[ts(optional = nullable)]
     pub cache_affinity_key: Option<String>,
