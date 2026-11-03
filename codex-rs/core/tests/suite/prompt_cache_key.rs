@@ -367,12 +367,16 @@ async fn custom_key_is_recorded_and_routes_ephemeral_forks() -> Result<()> {
             body["prompt_cache_key"].as_str().map(str::to_string),
             request.header("session-id"),
             request.header("thread-id"),
+            body["client_metadata"]["thread_id"]
+                .as_str()
+                .map(str::to_string),
         )
     };
     let expected = |key: &str, thread_id: &str| {
         (
             Some(key.to_string()),
             Some(key.to_string()),
+            Some(thread_id.to_string()),
             Some(thread_id.to_string()),
         )
     };
