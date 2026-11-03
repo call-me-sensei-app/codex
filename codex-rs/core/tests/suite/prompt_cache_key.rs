@@ -7,6 +7,7 @@ use codex_core::StartThreadOptions;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::user_input::UserInput;
 use core_test_support::responses::ResponsesRequest;
@@ -331,7 +332,17 @@ async fn custom_key_is_recorded_and_routes_ephemeral_forks() -> Result<()> {
     };
 
     let mut parent = test_codex().build(&server).await?;
-    start_with_prompt_cache_key(&mut parent, PromptCacheKey::Custom(KEY.to_string())).await?;
+    // Legacy history: the forks below snapshot the parent's rollout file.
+    let thread = parent
+        .thread_manager
+        .start_thread(StartThreadOptions {
+            prompt_cache_key: PromptCacheKey::Custom(KEY.to_string()),
+            history_mode: Some(ThreadHistoryMode::Legacy),
+            ..parent.start_thread_options().await
+        })
+        .await?;
+    parent.codex = thread.thread;
+    parent.session_configured = thread.session_configured;
     parent.codex.start_or_steer_turn(hello()).await?;
     wait_for_event(&parent.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
     parent.codex.ensure_rollout_materialized().await;
