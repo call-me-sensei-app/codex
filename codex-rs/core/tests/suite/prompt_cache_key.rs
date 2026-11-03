@@ -6,7 +6,10 @@ use codex_core::PromptCacheKey;
 use codex_core::StartThreadOptions;
 use codex_features::Feature;
 use codex_login::CodexAuth;
+use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::TurnEnvironmentSelection;
+use codex_protocol::user_input::UserInput;
+use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call_with_namespace;
@@ -16,7 +19,9 @@ use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use core_test_support::test_codex::TestCodex;
+use core_test_support::test_codex::TurnInputRequest as ExternalTurnInputRequest;
 use core_test_support::test_codex::test_codex;
+use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
@@ -294,6 +299,94 @@ async fn ephemeral_fork_shares_cache_routing_but_keeps_session_identity() -> Res
             "session": fork_session, "thread": fork.thread_id.to_string(),
             "tools": requests[0].body_json()["tools"],
         }),
+    );
+    Ok(())
+}
+
+/// Angelo fork: a root thread's custom key is recorded with the thread for a cold resume, and an
+/// ephemeral fork without a key of its own routes by it while a durable fork routes by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_key_is_recorded_and_routes_ephemeral_forks() -> Result<()> {
+    const KEY: &str = "angelo:startup-prefix";
+    let server = start_mock_server().await;
+    let mut mocks = Vec::new();
+    for index in 0..3 {
+        let response_id = format!("resp-{index}");
+        mocks.push(
+            mount_sse_once(
+                &server,
+                sse(vec![
+                    ev_response_created(&response_id),
+                    ev_completed(&response_id),
+                ]),
+            )
+            .await,
+        );
+    }
+    let hello = || {
+        ExternalTurnInputRequest::user_input(vec![UserInput::Text {
+            text: "hello".into(),
+            text_elements: Vec::new(),
+        }])
+    };
+
+    let mut parent = test_codex().build(&server).await?;
+    start_with_prompt_cache_key(&mut parent, PromptCacheKey::Custom(KEY.to_string())).await?;
+    parent.codex.start_or_steer_turn(hello()).await?;
+    wait_for_event(&parent.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
+    parent.codex.ensure_rollout_materialized().await;
+    parent.codex.flush_rollout().await?;
+    let rollout_path = parent
+        .session_configured
+        .rollout_path
+        .clone()
+        .expect("rollout path");
+    let session_meta = codex_rollout::read_session_meta_line(&rollout_path).await?;
+    assert_eq!(session_meta.meta.cache_affinity_key.as_deref(), Some(KEY));
+
+    let mut forks = Vec::new();
+    for ephemeral in [true, false] {
+        let mut fork_config = parent.config.clone();
+        fork_config.ephemeral = ephemeral;
+        let fork = parent
+            .thread_manager
+            .fork_legacy_thread(
+                usize::MAX,
+                StartThreadOptions::new(fork_config),
+                rollout_path.clone(),
+            )
+            .await?;
+        fork.thread.start_or_steer_turn(hello()).await?;
+        wait_for_event(&fork.thread, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
+        forks.push(fork.session_configured.thread_id.to_string());
+    }
+
+    let routing = |request: &ResponsesRequest| {
+        let body = request.body_json();
+        (
+            body["prompt_cache_key"].as_str().map(str::to_string),
+            request.header("session-id"),
+            request.header("thread-id"),
+        )
+    };
+    let expected = |key: &str, thread_id: &str| {
+        (
+            Some(key.to_string()),
+            Some(key.to_string()),
+            Some(thread_id.to_string()),
+        )
+    };
+    let parent_id = parent.session_configured.thread_id.to_string();
+    assert_eq!(
+        mocks
+            .iter()
+            .map(|mock| routing(&mock.single_request()))
+            .collect::<Vec<_>>(),
+        vec![
+            expected(KEY, &parent_id),
+            expected(KEY, &forks[0]),
+            expected(&forks[1], &forks[1]),
+        ]
     );
     Ok(())
 }

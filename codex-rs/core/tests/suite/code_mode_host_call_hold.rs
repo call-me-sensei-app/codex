@@ -69,7 +69,10 @@ async fn code_mode_test_with_tools(server: &wiremock::MockServer, held: bool) ->
         .thread_manager
         .start_thread(StartThreadOptions {
             dynamic_tools: [
-                ("workers_status", "Waits until a worker finishes, then reports."),
+                (
+                    "workers_status",
+                    "Waits until a worker finishes, then reports.",
+                ),
                 ("move_object", "Moves an object."),
             ]
             .into_iter()
@@ -88,16 +91,18 @@ async fn code_mode_test_with_tools(server: &wiremock::MockServer, held: bool) ->
             .chain([DynamicToolSpec::Namespace(DynamicToolNamespaceSpec {
                 name: "more".to_string(),
                 description: "More tools.".to_string(),
-                tools: vec![DynamicToolNamespaceTool::Function(DynamicToolFunctionSpec {
-                    name: "job_status".to_string(),
-                    description: "Waits until a job finishes, then reports.".to_string(),
-                    input_schema: serde_json::json!({
-                        "type": "object",
-                        "properties": {},
-                        "additionalProperties": false,
-                    }),
-                    defer_loading: false,
-                })],
+                tools: vec![DynamicToolNamespaceTool::Function(
+                    DynamicToolFunctionSpec {
+                        name: "job_status".to_string(),
+                        description: "Waits until a job finishes, then reports.".to_string(),
+                        input_schema: serde_json::json!({
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": false,
+                        }),
+                        defer_loading: false,
+                    },
+                )],
             })])
             .collect(),
             ..StartThreadOptions::new(base_test.config.clone())
@@ -209,7 +214,10 @@ async fn a_namespaced_tool_listed_by_its_own_name_is_held() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let output = exec_with_slow_answer(/*held*/ true, "more__job_status").await?;
     assert_eq!(
-        (output.contains("Script completed"), output.contains("worker 1 done")),
+        (
+            output.contains("Script completed"),
+            output.contains("worker 1 done")
+        ),
         (true, true),
         "{output}"
     );
@@ -223,7 +231,10 @@ async fn an_unlisted_slow_dynamic_tool_still_yields() -> Result<()> {
     for (held, tool) in [(true, "move_object"), (false, "workers_status")] {
         let output = exec_with_slow_answer(held, tool).await?;
         assert_eq!(
-            (output.contains("Script running"), output.contains("worker 1 done")),
+            (
+                output.contains("Script running"),
+                output.contains("worker 1 done")
+            ),
             (true, false),
             "{tool}: {output}"
         );
@@ -333,7 +344,10 @@ async fn exec_without_a_pending_host_call_still_yields() -> Result<()> {
 
     let output = exec_output(&after_exec.single_request(), "call-1");
     assert_eq!(
-        (output.contains("Script running"), output.contains("working")),
+        (
+            output.contains("Script running"),
+            output.contains("working")
+        ),
         (true, true),
         "{output}"
     );
@@ -385,7 +399,10 @@ async fn exec_that_asks_to_yield_is_not_held_for_a_pending_host_call() -> Result
     })
     .await?;
     assert_eq!(
-        (output.contains("Script running"), output.contains("started")),
+        (
+            output.contains("Script running"),
+            output.contains("started")
+        ),
         (true, true),
         "{output}"
     );
@@ -443,7 +460,11 @@ async fn start_held_exec(
     .await;
     // Well past the 200 ms yield: a yield that reached the model would have sent a request.
     tokio::time::sleep(Duration::from_millis(1000)).await;
-    assert_eq!(after_exec.requests().len(), 0, "the exec is held, not yielded");
+    assert_eq!(
+        after_exec.requests().len(),
+        0,
+        "the exec is held, not yielded"
+    );
     Ok((turn_id, after_exec))
 }
 
@@ -456,7 +477,9 @@ async fn an_interrupt_ends_a_held_exec_at_once() -> Result<()> {
     test.codex.submit(Op::Interrupt).await?;
     tokio::time::timeout(
         Duration::from_secs(5),
-        wait_for_event(&test.codex, |event| matches!(event, EventMsg::TurnAborted(_))),
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::TurnAborted(_))
+        }),
     )
     .await?;
     Ok(())

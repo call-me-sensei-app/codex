@@ -773,7 +773,10 @@ async fn load_config_resolves_code_mode_hold_dynamic_tools() -> std::io::Result<
             codex_home.abs(),
         )
         .await?;
-        assert_eq!(config.code_mode.hold_dynamic_tools, expected, "{config_toml}");
+        assert_eq!(
+            config.code_mode.hold_dynamic_tools, expected,
+            "{config_toml}"
+        );
     }
     Ok(())
 }

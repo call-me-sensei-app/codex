@@ -56,6 +56,7 @@ pub(crate) fn event_shows_input_consumed(event: &ResponseEvent) -> bool {
         | ResponseEvent::ReasoningSummaryPartAdded { .. }
         | ResponseEvent::Completed { .. } => true,
         ResponseEvent::Created { .. }
+        | ResponseEvent::GuardianAssessment(_)
         | ResponseEvent::SafetyBuffering(_)
         | ResponseEvent::ServerModel(_)
         | ResponseEvent::ModelVerifications(_)
@@ -90,7 +91,9 @@ pub(crate) struct ImagePlacement<'a> {
 /// The carrier that names an image's item: the call ID of a tool output, else the item ID, else
 /// empty. Image preparation and the report key pictures alike through this function.
 pub(crate) fn image_carrier<'a>(item_id: Option<&'a str>, call_id: Option<&'a str>) -> &'a str {
-    non_empty(call_id).or(non_empty(item_id)).unwrap_or_default()
+    non_empty(call_id)
+        .or(non_empty(item_id))
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -167,7 +170,12 @@ struct PreparedSources {
 }
 
 impl PreparedSources {
-    fn insert(&mut self, placement: ImagePlacement<'_>, prepared: Sha256Digest, source: Sha256Digest) {
+    fn insert(
+        &mut self,
+        placement: ImagePlacement<'_>,
+        prepared: Sha256Digest,
+        source: Sha256Digest,
+    ) {
         self.by_placement
             .insert(placement_key(placement, prepared), source);
         self.by_prepared.insert(prepared, source);
@@ -177,7 +185,11 @@ impl PreparedSources {
     /// stands (an ambiguous placement gives none); otherwise (the picture was placed elsewhere,
     /// or before the placement was forgotten) the prepared bytes answer when only one source ever
     /// produced them.
-    fn source(&self, placement: ImagePlacement<'_>, prepared: &Sha256Digest) -> Option<Sha256Digest> {
+    fn source(
+        &self,
+        placement: ImagePlacement<'_>,
+        prepared: &Sha256Digest,
+    ) -> Option<Sha256Digest> {
         match self.by_placement.get(&placement_key(placement, *prepared)) {
             Some(known) => known.source(),
             None => self.by_prepared.get(prepared).and_then(KnownSource::source),
@@ -312,16 +324,23 @@ impl InlineImage<'_> {
     }
 }
 
+/// An inline image of a sampling request, named by the digest of its bytes. Upstream releases a
+/// request's prompt once the stream is set up, so these stand in for its images until the provider
+/// shows it consumed the input; they hold no image bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RequestImage {
+    item_id: Option<String>,
+    call_id: Option<String>,
+    content_index: usize,
+    digest: Sha256Digest,
+}
+
 impl ModelInputImageTracker {
-    /// The images in `input`, the input of a consumed request in thread `thread_id`, that no
-    /// earlier consumed request carried; they are marked reported. Only images not seen before
-    /// are decoded and hashed, so a request with no new image costs a walk over its items and a
-    /// fingerprint and lookup per image.
-    pub(crate) fn take_new_images(
-        &self,
-        thread_id: &str,
-        input: &[ResponseItem],
-    ) -> Vec<ModelInputImage> {
+    /// The images in `input`, a sampling request's input, that no earlier consumed request
+    /// carried. Only images not seen before are decoded and hashed, so a request with no new image
+    /// costs a walk over its items and a fingerprint and lookup per image. Nothing is marked
+    /// reported: the request may still fail.
+    pub(crate) fn request_images(&self, input: &[ResponseItem]) -> Vec<RequestImage> {
         let mut pending = Vec::new();
         {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -369,36 +388,74 @@ impl ModelInputImageTracker {
                         digest,
                     });
             }
-            let Some(digest) = digest else {
-                continue;
-            };
-            // A concurrent request may have reported it since the first pass.
-            if state.was_reported(carrier, &digest) {
+            if let Some(digest) = digest {
+                images.push(RequestImage {
+                    item_id: image.item_id.map(str::to_string),
+                    call_id: image.call_id.map(str::to_string),
+                    content_index: image.content_index,
+                    digest,
+                });
+            }
+        }
+        images
+    }
+
+    /// Marks `images`, the images of a consumed request in thread `thread_id`, reported, and
+    /// returns those no earlier consumed request carried.
+    pub(crate) fn report_consumed(
+        &self,
+        thread_id: &str,
+        images: Vec<RequestImage>,
+    ) -> Vec<ModelInputImage> {
+        let mut reported = Vec::new();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        for image in images {
+            let carrier = image_carrier(image.item_id.as_deref(), image.call_id.as_deref());
+            // A concurrent request may have reported it since the request's snapshot.
+            if state.was_reported(carrier, &image.digest) {
                 continue;
             }
             state
                 .reported
                 .entry(carrier.to_string())
                 .or_default()
-                .push(digest);
-            images.push(ModelInputImage {
-                item_id: image.item_id.map(str::to_string),
-                call_id: image.call_id.map(str::to_string),
-                content_index: u32::try_from(image.content_index).unwrap_or(u32::MAX),
-                sha256: hex(&digest),
+                .push(image.digest);
+            reported.push(ModelInputImage {
+                sha256: hex(&image.digest),
                 source_sha256: prepared_image_source(
                     ImagePlacement {
                         thread_id,
                         carrier,
                         content_index: image.content_index,
                     },
-                    &digest,
+                    &image.digest,
                 )
                 .map(|source| hex(&source)),
+                content_index: u32::try_from(image.content_index).unwrap_or(u32::MAX),
+                item_id: image.item_id,
+                call_id: image.call_id,
             });
         }
-        images
+        reported
     }
+
+    #[cfg(test)]
+    pub(crate) fn take_new_images(
+        &self,
+        thread_id: &str,
+        input: &[ResponseItem],
+    ) -> Vec<ModelInputImage> {
+        self.report_consumed(thread_id, self.request_images(input))
+    }
+}
+
+/// The images of a sampling request to report once its input is consumed
+/// ([`report_consumed_request`]). Taken while the request's prompt is alive.
+pub(crate) fn request_images(sess: &Session, input: &[ResponseItem]) -> Vec<RequestImage> {
+    sess.services
+        .thread_extension_data
+        .get_or_init(ModelInputImageTracker::default)
+        .request_images(input)
 }
 
 /// Reports the new images of a sampling request whose input the provider consumed. Called once
@@ -406,14 +463,14 @@ impl ModelInputImageTracker {
 pub(crate) async fn report_consumed_request(
     sess: &Session,
     turn_context: &TurnContext,
-    input: &[ResponseItem],
+    images: Vec<RequestImage>,
     response_id: Option<String>,
 ) {
     let tracker = sess
         .services
         .thread_extension_data
         .get_or_init(ModelInputImageTracker::default);
-    let images = tracker.take_new_images(&sess.thread_id.to_string(), input);
+    let images = tracker.report_consumed(&sess.thread_id.to_string(), images);
     if images.is_empty() {
         return;
     }

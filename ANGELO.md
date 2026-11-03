@@ -1,12 +1,12 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.163.0-hold`) is a minimal fork of
-[openai/codex](https://github.com/openai/codex) at tag `rust-v0.163.0`, the
+This branch (`angelo/rust-v0.166.0`) is a minimal fork of
+[openai/codex](https://github.com/openai/codex) at tag `rust-v0.166.0`, the
 latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
 build of it and drives `codex app-server` over stdio. Angelo ships on the
 latest stable release: each new one gets a branch `angelo/<tag>` with these
-patches carried over. The previous base, `rust-v0.162.0-alpha.17.2`, is on
-`angelo/cache-affinity-key`.
+patches carried over. The previous base, `rust-v0.163.0`, is on
+`angelo/rust-v0.163.0-hold-images`.
 
 The fork carries six patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
@@ -15,35 +15,38 @@ ships equivalents. Everything else is upstream code, unchanged. The upstream
 ## The patch: `cacheAffinityKey`
 
 The ChatGPT backend reuses a cached prompt prefix by session affinity, not by
-identical bytes. A fresh `thread/start` sends its own thread ID as both
-`prompt_cache_key` and the `session-id` header, so its first request never
-reuses the prefix a previous thread with the same startup context already
-cached. Ephemeral prediction-mode forks (`thread/fork` with
-`experimentalPredictionMode`) send their parent's ID and do hit the cache, but
-they cannot be resumed after an app-server restart, need a billed warm-up turn,
-and depend on an experimental parameter.
+identical bytes. A fresh `thread/start` routes its requests by its own thread
+ID, so its first request never reuses the prefix a previous thread with the
+same startup context already cached.
 
-The patch adds an optional, experimental `cacheAffinityKey` (1-64 visible ASCII
-characters) to the app-server v2 `thread/start`, `thread/resume` and
-`thread/fork` params:
+Since 0.164.0 (openai/codex#55587) codex-core has `PromptCacheKey`
+(`SessionDerived`, the default; `Custom(key)`; `Omit`) on `StartThreadOptions`,
+inherited by child agents, delegates and guardian reviews. Upstream sends a
+custom key only in the request body, does not persist it, and does not expose
+it over the app-server protocol. The patch adds the rest:
 
-* When set, it is sent as the Responses `prompt_cache_key` and the `session-id`
-  header. The thread ID stays the identity everywhere else: the `thread-id`
-  header, `client_metadata`, rollouts, telemetry and resume.
-* Durable threads persist it in the rollout's session metadata
-  (`SessionMeta.cache_affinity_key`), so `thread/resume` after a restart keeps
-  it. A key passed to `thread/resume` replaces it for that session and is not
-  written back.
-* An ephemeral fork without a key routes by its parent's key (or, as before, the
-  parent's ID). Subagents, guardian reviews and other internal sessions keep
-  their existing cache routing.
+* `thread/start`, `thread/resume` and `thread/fork` accept an optional,
+  experimental `cacheAffinityKey` (1-64 visible ASCII characters, validated
+  before the thread is looked up). It becomes `PromptCacheKey::Custom`.
+* A root thread with a custom key also sends it as the `session-id` header
+  (`ModelClient::responses_session_id`). The ChatGPT backend routes cache
+  affinity by the header, so the body key alone does not reach a warm cache:
+  measured 2026-10-24 (Sol, a ChatGPT Pro account, a ~33-39k-token static
+  prefix, each trial a fresh app-server process and thread), the key in the
+  body alone reused the prefix on 1 of 15 first requests, no key on 2 of 15,
+  and the key in the body and header on 15 of 15 (99.4-99.6% cached, 79% when
+  Codex's startup context changed). The thread ID stays the identity everywhere
+  else: the `thread-id` header, `client_metadata`, rollouts and telemetry.
+* Durable threads record the key in the rollout's session metadata
+  (`SessionMeta.cache_affinity_key`, through `ExtraConfig`, the thread store's
+  slot for extra per-thread configuration), so `thread/resume` after a restart
+  keeps it without being told. A key passed to `thread/resume` replaces it for
+  that session and is not written back.
+* An ephemeral fork without a key routes by its parent's recorded key (or, as
+  upstream, the parent's ID). A durable fork without a key routes by its own
+  thread ID. Subagents, guardian reviews and other internal sessions keep
+  upstream's routing and record nothing.
 * Without the field, behaviour is unchanged.
-
-The key travels in `ExtraConfig`, the thread-store's existing slot for extra
-per-thread configuration, so the plumbing stays small: the app-server sets it on
-the thread `Config`, session startup turns it into the model client's existing
-`prompt_cache_key` override, and the local thread store writes it to the
-session metadata.
 
 Upstream request: [openai/codex#21796](https://github.com/openai/codex/issues/21796).
 Upstream does not accept external pull requests (`docs/contributing.md`), so
@@ -212,6 +215,10 @@ and the release grader could not grade visual answers on Codex.
   was consumed. HTTP and websocket streams share this path
   (`event_shows_input_consumed` in `core/src/model_input_images.rs`, an
   exhaustive match over the stream's event kinds).
+* Upstream releases a request's prompt once its stream is set up (openai/codex#57618), so
+  core takes the request's image digests right after the request goes out, before the prompt
+  is dropped, and keeps only the digests until the input is consumed: no image bytes stay
+  alive for this, and a new picture's hash cannot delay the request.
 * Each image is named by the SHA-256 of the bytes sent, its item ID, the call ID of
   the tool output carrying it (in code mode, the `exec` call) and its content
   position. An image is reported once per session per carrier (call ID, else item
@@ -265,10 +272,11 @@ Upstream has no equivalent.
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
   routing on start (legacy and paginated history), persistence and replacement
   across app-server restarts, forks, validation and the experimental-API gate.
-* `codex-rs/core/src/session/tests.rs`
-  (`cache_affinity_key_routes_root_and_ephemeral_fork_requests`): request body
-  and headers of a keyed root thread, the persisted session metadata, and the
-  routing of ephemeral and durable forks made without a key.
+* `codex-rs/core/tests/suite/prompt_cache_key.rs`
+  (`custom_key_is_recorded_and_routes_ephemeral_forks`,
+  `prompt_cache_key_policy_applies_across_turns`): request body and headers of a
+  keyed root thread, the recorded session metadata, and the routing of ephemeral
+  and durable forks made without a key.
 
 * `codex-rs/model-provider-info/src/model_provider_info_tests.rs`
   (`test_deserialize_request_compression_capability`,

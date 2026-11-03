@@ -979,7 +979,13 @@ impl Session {
                     && !session_configuration.session_source.is_non_root_agent() =>
             {
                 items.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta) => Some(meta.meta.session_id.to_string()),
+                    // A parent recorded with a custom key routes by that key.
+                    RolloutItem::SessionMeta(meta) => Some(
+                        meta.meta
+                            .cache_affinity_key
+                            .clone()
+                            .unwrap_or_else(|| meta.meta.session_id.to_string()),
+                    ),
                     _ => None,
                 })
             }
@@ -987,6 +993,34 @@ impl Session {
             | InitialHistory::Cleared
             | InitialHistory::Resumed(_)
             | InitialHistory::Forked(_) => None,
+        };
+        // A root thread's custom key is recorded with the thread, and a resume that is given no
+        // key keeps the one in the thread's own SessionMeta, which stores place first.
+        let is_root_thread = !session_configuration.session_source.is_non_root_agent();
+        let prompt_cache_key = match (prompt_cache_key, &initial_history) {
+            (PromptCacheKey::SessionDerived, InitialHistory::Resumed(resumed))
+                if is_root_thread =>
+            {
+                resumed
+                    .history
+                    .first()
+                    .and_then(|item| match item {
+                        RolloutItem::SessionMeta(meta)
+                            if meta.meta.id == resumed.conversation_id =>
+                        {
+                            meta.meta.cache_affinity_key.clone()
+                        }
+                        _ => None,
+                    })
+                    .map_or(PromptCacheKey::SessionDerived, PromptCacheKey::Custom)
+            }
+            (policy, _) => policy,
+        };
+        let recorded_cache_key = match &prompt_cache_key {
+            PromptCacheKey::Custom(key) if is_root_thread => Some(key.clone()),
+            PromptCacheKey::Custom(_) | PromptCacheKey::SessionDerived | PromptCacheKey::Omit => {
+                None
+            }
         };
         let resumed_session_id = match &initial_history {
             InitialHistory::Resumed(resumed) => {
@@ -1128,7 +1162,12 @@ impl Session {
                             creator_account_id: auth.as_ref().and_then(CodexAuth::get_account_id),
                             session_id,
                             thread_id,
-                            extra_config: config.extra_config.clone(),
+                            extra_config: recorded_cache_key
+                                .clone()
+                                .map(|key| crate::config::ExtraConfig {
+                                    cache_affinity_key: Some(key),
+                                })
+                                .or_else(|| config.extra_config.clone()),
                             forked_from_id,
                             parent_thread_id,
                             source: session_source,
