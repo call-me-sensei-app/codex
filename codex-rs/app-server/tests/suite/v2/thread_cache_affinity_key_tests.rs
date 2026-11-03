@@ -210,8 +210,12 @@ async fn thread_resume_after_restart_keeps_or_replaces_cache_affinity_key(
     Ok(())
 }
 
+#[test_case(ThreadHistoryMode::Legacy; "legacy")]
+#[test_case(ThreadHistoryMode::Paginated; "paginated")]
 #[tokio::test]
-async fn thread_fork_routes_by_explicit_or_parent_cache_affinity_key() -> Result<()> {
+async fn thread_fork_routes_by_explicit_or_parent_cache_affinity_key(
+    history_mode: ThreadHistoryMode,
+) -> Result<()> {
     let server = responses::start_mock_server().await;
     let mock = mount_turns(&server, 4).await;
     let codex_home = TempDir::new()?;
@@ -222,6 +226,7 @@ async fn thread_fork_routes_by_explicit_or_parent_cache_affinity_key() -> Result
     let parent = mcp
         .start_thread(ThreadStartParams {
             cache_affinity_key: Some(KEY.to_string()),
+            history_mode: Some(history_mode),
             ..Default::default()
         })
         .await?;
@@ -272,6 +277,64 @@ async fn thread_fork_routes_by_explicit_or_parent_cache_affinity_key() -> Result
             expected(KEY, &prediction),
             expected("angelo:fork", &keyed),
             expected(&plain, &plain),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn prediction_fork_routes_by_a_key_given_on_resume() -> Result<()> {
+    const REPLACEMENT: &str = "angelo:startup-prefix:v2";
+    let server = responses::start_mock_server().await;
+    let mock = mount_turns(&server, 3).await;
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    write_models_cache(codex_home.path()).await?;
+
+    let thread_id = {
+        let mut mcp = app_server(codex_home.path()).await?;
+        let started = mcp
+            .start_thread(ThreadStartParams {
+                cache_affinity_key: Some(KEY.to_string()),
+                ..Default::default()
+            })
+            .await?;
+        run_turn(&mut mcp, &started.thread.id).await?;
+        timeout(DEFAULT_READ_TIMEOUT, mcp.shutdown_gracefully()).await??;
+        started.thread.id
+    };
+
+    let mut mcp = app_server(codex_home.path()).await?;
+    let resume_id = mcp
+        .send_thread_resume_request(ThreadResumeParams {
+            thread_id: thread_id.clone(),
+            exclude_turns: true,
+            cache_affinity_key: Some(REPLACEMENT.to_string()),
+            ..Default::default()
+        })
+        .await?;
+    let _: ThreadResumeResponse =
+        timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(resume_id)).await??;
+    run_turn(&mut mcp, &thread_id).await?;
+    let prediction = fork(
+        &mut mcp,
+        ThreadForkParams {
+            thread_id: thread_id.clone(),
+            experimental_prediction_mode: true,
+            ephemeral: true,
+            exclude_turns: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    run_turn(&mut mcp, &prediction).await?;
+
+    assert_eq!(
+        mock.requests().iter().map(routing).collect::<Vec<_>>(),
+        vec![
+            expected(KEY, &thread_id),
+            expected(REPLACEMENT, &thread_id),
+            expected(REPLACEMENT, &prediction),
         ]
     );
     Ok(())
