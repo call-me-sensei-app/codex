@@ -641,21 +641,30 @@ async fn the_websocket_transport_reports_a_forwarded_picture_once() -> Result<()
 
     let reports = run_turn(&test, &picture).await?;
 
-    let requests = server.connections().into_iter().flatten().collect::<Vec<_>>();
+    let requests = server
+        .connections()
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     let carried = requests
         .iter()
         .filter_map(|request| {
             request.body_json()["input"]
                 .as_array()?
                 .iter()
-                .find(|item| item["type"] == "custom_tool_call_output" && item["call_id"] == "call-1")
+                .find(|item| {
+                    item["type"] == "custom_tool_call_output" && item["call_id"] == "call-1"
+                })
                 .map(output_images)
         })
         .collect::<Vec<_>>();
     assert_eq!(
         carried
             .iter()
-            .map(|images| images.iter().map(|(_, bytes)| bytes.clone()).collect::<Vec<_>>())
+            .map(|images| images
+                .iter()
+                .map(|(_, bytes)| bytes.clone())
+                .collect::<Vec<_>>())
             .collect::<Vec<_>>(),
         vec![vec![picture.clone()]],
         "one request should carry the exec output with the picture"

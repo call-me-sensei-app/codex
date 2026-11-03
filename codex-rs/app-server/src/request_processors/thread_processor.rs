@@ -4010,7 +4010,7 @@ impl ThreadRequestProcessor {
                 "`permissions` cannot be combined with `sandbox`",
             ));
         }
-        // Not persisted with the thread: a cold resume applies the key it is given.
+        // A key given here replaces the stored one for this session, and is not written back.
         let prompt_cache_key =
             cache_affinity_key_policy(params.cache_affinity_key.clone())?.unwrap_or_default();
         let redact_resume_payloads =

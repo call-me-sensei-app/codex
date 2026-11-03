@@ -3012,6 +3012,9 @@ async fn try_run_sampling_request(
     let stream = stream_request(&prompt)
         .or_cancel(&cancellation_token)
         .await?;
+    // After the request is out: a new picture's hash must not delay it. The prompt itself stays
+    // alive here (upstream keeps it for a guardian resampling retry of the same request).
+    let mut input_images = crate::model_input_images::request_images(&sess, &prompt.input);
     let mut stream = match stream {
         Ok(stream) => stream,
         Err(error) => {
@@ -3203,7 +3206,7 @@ async fn try_run_sampling_request(
                 crate::model_input_images::report_consumed_request(
                     &sess,
                     &turn_context,
-                    &prompt.input,
+                    std::mem::take(&mut input_images),
                     input_images_response_id.take(),
                 )
                 .await;
