@@ -43,8 +43,9 @@ it over the app-server protocol. The patch adds the rest:
   keeps it without being told. A key passed to `thread/resume` replaces it for
   that session and is not written back.
 * An ephemeral fork without a key routes by its parent's recorded key (or, as
-  upstream, the parent's ID). A durable fork without a key routes by its own
-  thread ID. Subagents, guardian reviews and other internal sessions keep
+  upstream, the parent's ID); a prediction fork of a loaded parent takes the key
+  the parent runs on now. A durable fork without a key routes by its own thread
+  ID. Subagents, guardian reviews and other internal sessions keep
   upstream's routing and record nothing.
 * Without the field, behaviour is unchanged.
 

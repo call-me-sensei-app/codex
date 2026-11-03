@@ -1618,6 +1618,8 @@ impl ThreadManager {
                 disabled_plugin_ids: Some(settings.disabled_plugin_ids),
                 thread_extension_init,
                 turn_extension_init: settings.turn_extension_init,
+                // The key the parent runs on now: a resume may have replaced the recorded one.
+                prompt_cache_key: parent.session.services.model_client.prompt_cache_key_policy(),
                 ..StartThreadOptions::new(config)
             },
             CodexThreadSettingsOverrides {
