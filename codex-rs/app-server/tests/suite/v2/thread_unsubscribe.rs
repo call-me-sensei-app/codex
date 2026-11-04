@@ -7,6 +7,7 @@ use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::DynamicToolCallOutputContentItem;
 use codex_app_server_protocol::DynamicToolCallParams;
 use codex_app_server_protocol::DynamicToolCallResponse;
+use codex_app_server_protocol::DynamicToolCallStep;
 use codex_app_server_protocol::DynamicToolFunctionSpec;
 use codex_app_server_protocol::DynamicToolSpec;
 use codex_app_server_protocol::ItemStartedNotification;
@@ -353,6 +354,11 @@ async fn thread_unsubscribe_during_turn_keeps_turn_running(
             namespace: None,
             tool: tool_name.to_string(),
             arguments: tool_args,
+            model_step: Some(DynamicToolCallStep {
+                written_in: 0,
+                current: 0,
+                exec_cell_id: None,
+            }),
         }
     );
 

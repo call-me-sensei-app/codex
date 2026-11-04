@@ -7008,6 +7008,7 @@ async fn side_defers_subagent_approval_overlay_until_side_exits() -> Result<()> 
                 namespace: None,
                 tool: "ignored-tool".to_string(),
                 arguments: serde_json::json!({}),
+                model_step: None,
             },
         },
     )

@@ -3530,6 +3530,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         success: Some(true),
         error: None,
         duration: Some(Duration::from_millis(5)),
+        model_step: None,
     });
 
     assert_eq!(

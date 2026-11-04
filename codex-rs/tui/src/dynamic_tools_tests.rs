@@ -136,6 +136,7 @@ async fn call_tool(
             namespace: Some(NAMESPACE.to_string()),
             tool: name.to_string(),
             arguments,
+            model_step: None,
         },
         ThreadStartParams {
             dynamic_tools: Some(tool_specs()),

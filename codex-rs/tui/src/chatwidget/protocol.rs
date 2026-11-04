@@ -421,6 +421,7 @@ impl ChatWidget {
             | ServerNotification::FsChanged(_)
             | ServerNotification::ThreadSearchPartial(_)
             | ServerNotification::ModelInputImages(_)
+            | ServerNotification::ModelRequestStarted(_)
             | ServerNotification::FuzzyFileSearchSessionUpdated(_)
             | ServerNotification::FuzzyFileSearchSessionCompleted(_)
             | ServerNotification::ThreadRealtimeItemAdded(_)
