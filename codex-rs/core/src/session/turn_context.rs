@@ -51,6 +51,7 @@ use futures::future::Shared;
 use std::path::PathBuf;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use tracing::instrument;
 
@@ -398,6 +399,9 @@ pub struct TurnContext {
     pub(crate) turn_metadata_state: Arc<TurnMetadataState>,
     pub(crate) extension_data: Arc<codex_extension_api::ExtensionData>,
     pub(crate) turn_timing_state: Arc<TurnTimingState>,
+    /// Angelo fork: how many model requests this turn has sent (`StepContext::begin_model_request`).
+    /// Shared by a same-turn model switch (`with_model`), fresh for every other turn.
+    pub(crate) model_requests: Arc<AtomicU64>,
     pub(crate) terminal_error: Arc<Mutex<Option<ErrorEvent>>>,
     /// Shares the session-owned store; session approvals remain live across turns.
     session_grants: Arc<StdMutex<HashMap<String, AdditionalPermissionProfile>>>,
@@ -487,6 +491,7 @@ impl TurnContext {
             turn_metadata_state,
             extension_data,
             turn_timing_state: Arc::new(TurnTimingState::default()),
+            model_requests: Arc::default(),
             terminal_error: Arc::new(Mutex::new(None)),
             session_grants: Arc::clone(&self.session_grants),
             turn_grants: Arc::default(),
@@ -927,6 +932,7 @@ impl TurnContext {
             turn_metadata_state: self.turn_metadata_state.clone(),
             extension_data: Arc::clone(&self.extension_data),
             turn_timing_state: Arc::clone(&self.turn_timing_state),
+            model_requests: Arc::clone(&self.model_requests),
             terminal_error: Arc::clone(&self.terminal_error),
             session_grants: Arc::clone(&self.session_grants),
             turn_grants: Arc::clone(&self.turn_grants),
@@ -1197,6 +1203,7 @@ impl Session {
             turn_metadata_state,
             extension_data,
             turn_timing_state: Arc::new(TurnTimingState::default()),
+            model_requests: Arc::default(),
             terminal_error: Arc::new(Mutex::new(None)),
             session_grants,
             turn_grants: Arc::default(),

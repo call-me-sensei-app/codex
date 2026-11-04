@@ -336,6 +336,7 @@ impl StepContext {
                 &[],
             )),
             loaded_agents_md: None,
+            model_request: std::sync::OnceLock::new(),
         })
     }
 

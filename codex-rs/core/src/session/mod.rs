@@ -4654,6 +4654,7 @@ impl Session {
             tool_router,
             dynamic_tools,
             loaded_agents_md,
+            model_request: std::sync::OnceLock::new(),
         }))
     }
 

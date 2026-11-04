@@ -295,6 +295,7 @@ impl ServerHandler for DynamicToolMcpHandler {
             namespace: Some(dynamic_tools::NAMESPACE.to_string()),
             tool: request.name.into_owned(),
             arguments: Value::Object(request.arguments.unwrap_or_default()),
+            model_step: None,
         };
         let mut thread_start_params = self.thread_start_params.clone();
         thread_start_params.config.get_or_insert_default().insert(

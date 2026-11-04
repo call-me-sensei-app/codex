@@ -10,6 +10,7 @@ use codex_app_server_protocol::DynamicToolCallOutputContentItem;
 use codex_app_server_protocol::DynamicToolCallParams;
 use codex_app_server_protocol::DynamicToolCallResponse;
 use codex_app_server_protocol::DynamicToolCallStatus;
+use codex_app_server_protocol::DynamicToolCallStep;
 use codex_app_server_protocol::DynamicToolFunctionSpec;
 use codex_app_server_protocol::DynamicToolNamespaceSpec;
 use codex_app_server_protocol::DynamicToolNamespaceTool;
@@ -488,6 +489,12 @@ async fn dynamic_tool_call_round_trip_sends_text_content_items_to_model() -> Res
         namespace: Some(tool_namespace.to_string()),
         tool: tool_name.to_string(),
         arguments: tool_args.clone(),
+        // The turn's first model request wrote it, directly (no exec cell).
+        model_step: Some(DynamicToolCallStep {
+            written_in: 0,
+            current: 0,
+            exec_cell_id: None,
+        }),
     };
     assert_eq!(params, expected);
 
@@ -678,6 +685,11 @@ async fn start_function_dynamic_tool_call(call_id: &str) -> Result<PendingDynami
         namespace: None,
         tool: tool_name.to_string(),
         arguments: tool_args,
+        model_step: Some(DynamicToolCallStep {
+            written_in: 0,
+            current: 0,
+            exec_cell_id: None,
+        }),
     };
     assert_eq!(actual_params, params);
 

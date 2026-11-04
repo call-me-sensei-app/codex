@@ -117,6 +117,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::HookExecutionMode;
 use codex_protocol::protocol::InternalSessionSource;
+use codex_protocol::protocol::ModelRequestStartedEvent;
 use codex_protocol::protocol::PlanDeltaEvent;
 use codex_protocol::protocol::ReasoningContentDeltaEvent;
 use codex_protocol::protocol::ReasoningRawContentDeltaEvent;
@@ -613,6 +614,16 @@ pub(crate) async fn run_turn(
                 .await?
             }
         };
+        // Angelo fork: number this model request among the turn's, so a dynamic tool call names
+        // the request that wrote it (ANGELO.md, "which model request wrote a tool call").
+        let (request, first) = step_context.begin_model_request();
+        if first {
+            sess.send_event(
+                &turn_context,
+                EventMsg::ModelRequestStarted(ModelRequestStartedEvent { request }),
+            )
+            .await;
+        }
         let sampling_request_result: CodexResult<_> = async {
             super::time_reminder::maybe_record_current_time_reminder(
                 sess.as_ref(),
@@ -2474,6 +2485,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         | EventMsg::ModelReroute(_)
         | EventMsg::ModelVerification(_)
         | EventMsg::ModelInputImages(_)
+        | EventMsg::ModelRequestStarted(_)
         | EventMsg::TurnModerationMetadata(_)
         | EventMsg::SafetyBuffering(_)
         | EventMsg::ContextCompacted(_)

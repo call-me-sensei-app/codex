@@ -1800,6 +1800,44 @@ pub struct DynamicToolCallParams {
     pub namespace: Option<String>,
     pub tool: String,
     pub arguments: JsonValue,
+    /// Which model request of the turn wrote this call, and which one is the turn's latest
+    /// (Angelo fork). Absent when the call ran outside a numbered model request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_step: Option<DynamicToolCallStep>,
+}
+
+/// Which model request of its turn wrote a dynamic tool call (Angelo fork).
+///
+/// A turn numbers its model requests from 0 in the order it sends them; a retried request keeps
+/// its number. A call the model made directly was written by the request whose output holds it; a
+/// call a code-mode cell made, by the request that wrote the cell, even when the cell yielded and
+/// later requests ran. So a client can tell whether the model could have seen a result before it
+/// wrote a call: only a request numbered after the one in progress when that result arrived
+/// could have.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct DynamicToolCallStep {
+    /// The request that wrote the call (or the cell that made it).
+    pub written_in: u64,
+    /// The turn's latest request when the call was made: equal to `writtenIn` for a direct call
+    /// or a cell that has not yielded, later for a cell still running after it yielded.
+    pub current: u64,
+    /// The code-mode cell that made the call; absent for a call the model made directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exec_cell_id: Option<String>,
+}
+
+impl From<codex_protocol::dynamic_tools::DynamicToolCallStep> for DynamicToolCallStep {
+    fn from(step: codex_protocol::dynamic_tools::DynamicToolCallStep) -> Self {
+        Self {
+            written_in: step.written_in,
+            current: step.current,
+            exec_cell_id: step.exec_cell_id,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
