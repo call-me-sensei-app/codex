@@ -55,6 +55,26 @@ pub struct DynamicToolCallRequest {
     pub arguments: JsonValue,
 }
 
+/// Which model request of its turn wrote a dynamic tool call (Angelo fork, ANGELO.md).
+///
+/// Model requests are numbered from 0 within their turn, in the order the turn sends them; a
+/// request's retries keep its number. A call the model made directly was written by the request
+/// whose output holds it. A call a code-mode cell made was written by the request that wrote the
+/// cell, even after the cell yielded and later requests ran.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicToolCallStep {
+    /// The request that wrote the call (or its cell).
+    pub written_in: u64,
+    /// The turn's latest request when the call was made: `written_in` for a direct call or a cell
+    /// that has not yielded, later for a cell still running after it yielded.
+    pub current: u64,
+    /// The code-mode cell that made the call; absent for a call the model made directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exec_cell_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DynamicToolResponse {

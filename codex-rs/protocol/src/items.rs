@@ -2,6 +2,7 @@ use crate::AgentPath;
 use crate::ResponseItemId;
 use crate::ThreadId;
 use crate::dynamic_tools::DynamicToolCallOutputContentItem;
+use crate::dynamic_tools::DynamicToolCallStep;
 use crate::mcp::CallToolResult;
 use crate::memory_citation::MemoryCitation;
 use crate::models::ContentItem;
@@ -316,6 +317,11 @@ pub struct DynamicToolCallItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "string", optional)]
     pub duration: Option<Duration>,
+    /// Angelo fork: the model request that wrote the call, set on the started item only (so a
+    /// completed item, the one rollouts keep, never carries it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_step: Option<DynamicToolCallStep>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, TS, JsonSchema, PartialEq, Eq)]

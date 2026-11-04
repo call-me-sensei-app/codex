@@ -612,6 +612,19 @@ pub struct ModelInputImagesNotification {
     pub images: Vec<ModelInputImage>,
 }
 
+/// Angelo fork: the turn is sending its model request `request`, numbered from 0 in the order the
+/// turn sends them, as `item/tool/call`'s `modelStep` numbers them (a retried request is not
+/// announced again). Sent before the request's input is built: a tool result that reaches the turn
+/// after it can only be seen by a later request.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ModelRequestStartedNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub request: u64,
+}
+
 /// One inline image in a consumed model request.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]

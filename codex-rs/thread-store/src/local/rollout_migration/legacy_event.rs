@@ -304,6 +304,7 @@ pub(super) fn completed_item(
                 success: Some(event.success),
                 error: event.error.clone(),
                 duration: Some(event.duration),
+                model_step: None,
             }),
             Some(event.turn_id.clone()),
         )),

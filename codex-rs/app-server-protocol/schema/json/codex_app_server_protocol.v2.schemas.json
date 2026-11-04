@@ -12251,6 +12251,30 @@
       ],
       "title": "ModelProviderError"
     },
+    "ModelRequestStartedNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Angelo fork: the turn is sending its model request `request`, numbered from 0 in the order the turn sends them, as `item/tool/call`'s `modelStep` numbers them (a retried request is not announced again). Sent before the request's input is built: a tool result that reaches the turn after it can only be seen by a later request.",
+      "properties": {
+        "request": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "threadId",
+        "turnId"
+      ],
+      "title": "ModelRequestStartedNotification",
+      "type": "object"
+    },
     "ModelRerouteReason": {
       "enum": [
         "highRiskCyberActivity"
@@ -17564,6 +17588,26 @@
             "params"
           ],
           "title": "Turn/modelInputImagesNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "turn/modelRequestStarted"
+              ],
+              "title": "Turn/modelRequestStartedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ModelRequestStartedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Turn/modelRequestStartedNotification",
           "type": "object"
         },
         {

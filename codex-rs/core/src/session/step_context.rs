@@ -1,6 +1,8 @@
 //! Request-scoped settings and capabilities, with live grants bound to the originating turn.
 
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
 
 use crate::agents_md::LoadedAgentsMd;
 use crate::config::TokenBudgetConfig;
@@ -15,6 +17,7 @@ use codex_file_system::EnvironmentAccess;
 use codex_mcp::McpBinding;
 use codex_otel::SessionTelemetry;
 use codex_plugin::ExecutorPluginHookSource;
+use codex_protocol::dynamic_tools::DynamicToolCallStep;
 use codex_protocol::items::ModelInvocationContext;
 use codex_protocol::protocol::TurnContextItem;
 use tokio_util::sync::CancellationToken;
@@ -48,6 +51,9 @@ pub(crate) struct StepContext {
     pub(crate) dynamic_tools: Arc<[codex_protocol::dynamic_tools::DynamicToolSpec]>,
     /// The canonical AGENTS.md value observed with this environment snapshot.
     pub(crate) loaded_agents_md: Option<Arc<LoadedAgentsMd>>,
+    /// Angelo fork: this step's number among its turn's model requests, from 0, set when the turn
+    /// sends a model request with it (`begin_model_request`). Unset for a step no request ran with.
+    pub(crate) model_request: OnceLock<u64>,
 }
 
 impl StepContext {
@@ -86,6 +92,34 @@ impl StepContext {
         item
     }
 
+    /// Numbers the model request this step runs among its turn's (Angelo fork), and whether this
+    /// call numbered it. Once per step: the request's retries run with the same step and keep its
+    /// number.
+    pub(crate) fn begin_model_request(&self) -> (u64, bool) {
+        let mut first = false;
+        let request = *self.model_request.get_or_init(|| {
+            first = true;
+            self.turn.model_requests.fetch_add(1, Ordering::AcqRel)
+        });
+        (request, first)
+    }
+
+    /// Which model request wrote a tool call made with this step, and the turn's latest (Angelo
+    /// fork). A code-mode cell keeps the step that wrote it, so a call it makes after yielding
+    /// names that step while `current` has moved on. None for a step no model request ran with.
+    pub(crate) fn dynamic_tool_call_step(
+        &self,
+        exec_cell_id: Option<String>,
+    ) -> Option<DynamicToolCallStep> {
+        let written_in = *self.model_request.get()?;
+        let sent = self.turn.model_requests.load(Ordering::Acquire);
+        Some(DynamicToolCallStep {
+            written_in,
+            current: sent.saturating_sub(1).max(written_in),
+            exec_cell_id,
+        })
+    }
+
     pub(crate) fn model_context(&self) -> ModelInvocationContext {
         ModelInvocationContext {
             model_slug: self.settings.model_info.slug.clone(),
@@ -96,3 +130,7 @@ impl StepContext {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "step_context_tests.rs"]
+mod tests;

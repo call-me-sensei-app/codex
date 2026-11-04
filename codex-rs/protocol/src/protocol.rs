@@ -1553,6 +1553,10 @@ pub enum EventMsg {
     /// the input of a sampling request the provider consumed.
     ModelInputImages(ModelInputImagesEvent),
 
+    /// Angelo fork: the turn sends its next model request (numbered from 0, as dynamic tool
+    /// calls' `model_step` names them).
+    ModelRequestStarted(ModelRequestStartedEvent),
+
     /// Backend moderation metadata intended for first-party turn presentation.
     TurnModerationMetadata(TurnModerationMetadataEvent),
 
@@ -2366,6 +2370,14 @@ pub struct ModelInputImagesEvent {
     /// The provider's response ID for the consumed request, when it sent one.
     pub response_id: Option<String>,
     pub images: Vec<ModelInputImage>,
+}
+
+/// Angelo fork: the turn is sending model request `request` (numbered from 0 in the order the
+/// turn sends them; a retried request is not announced again). Sent before the request's input
+/// is built, so a tool result that reaches the turn after it can only be seen by a later request.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct ModelRequestStartedEvent {
+    pub request: u64,
 }
 
 /// One inline image in a consumed sampling request.
@@ -5956,6 +5968,7 @@ mod tests {
                 success: None,
                 error: None,
                 duration: None,
+                model_step: None,
             }),
         };
         let completed = ItemCompletedEvent {
@@ -5975,6 +5988,7 @@ mod tests {
                 success: Some(true),
                 error: None,
                 duration: Some(Duration::from_millis(5)),
+                model_step: None,
             }),
         };
 
