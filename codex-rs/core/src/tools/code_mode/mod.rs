@@ -3,6 +3,7 @@ mod delegate;
 mod execute_handler;
 pub(crate) mod execute_spec;
 mod host_call_hold;
+pub(crate) use host_call_hold::is_listed_dynamic_tool;
 mod output;
 mod response_adapter;
 mod telemetry;

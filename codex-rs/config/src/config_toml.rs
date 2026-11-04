@@ -524,6 +524,12 @@ pub struct ConfigToml {
     /// are also added to the cell's output when the script did not forward them, once per turn.
     pub code_mode_forward_dynamic_tool_images: Option<Vec<String>>,
 
+    /// Dynamic tools, by the name the model calls them, that run one call at a time, as every
+    /// dynamic tool did before Codex 0.164: a call waits while another call of the turn's tools is
+    /// running instead of reaching the client beside it. For a client that answers its calls in
+    /// order (each may wait for a person or a background job).
+    pub serial_dynamic_tools: Option<Vec<String>>,
+
     /// Suppress warnings about unstable (under development) features.
     pub suppress_unstable_features_warning: Option<bool>,
 

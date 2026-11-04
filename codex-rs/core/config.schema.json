@@ -8537,6 +8537,13 @@
       ],
       "description": "Sandbox configuration to apply if `sandbox` is `WorkspaceWrite`."
     },
+    "serial_dynamic_tools": {
+      "description": "Dynamic tools, by the name the model calls them, that run one call at a time, as every dynamic tool did before Codex 0.164: a call waits while another call of the turn's tools is running instead of reaching the client beside it. For a client that answers its calls in order (each may wait for a person or a background job).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "service_tier": {
       "description": "Optional explicit service tier request id for new turns (for example `default`, `priority`, or `flex`; legacy `fast` also works).",
       "type": "string"

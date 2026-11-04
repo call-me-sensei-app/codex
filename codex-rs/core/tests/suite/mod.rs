@@ -216,6 +216,7 @@ mod safety_buffering;
 mod safety_check_downgrade;
 mod scenarios;
 mod search_tool;
+mod serial_dynamic_tools;
 mod settings_commits;
 mod settings_constraints;
 mod shell_snapshot;
