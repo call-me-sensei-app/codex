@@ -1255,6 +1255,9 @@ pub struct CodeModeConfig {
     /// Dynamic tools whose images are added to a code-mode cell's output when its script did not
     /// forward them.
     pub forward_dynamic_tool_images: Vec<String>,
+    /// Dynamic tools whose calls run one at a time (the top-level `serial_dynamic_tools`), as
+    /// before upstream let dynamic calls run in parallel (#54654).
+    pub serial_dynamic_tools: Vec<String>,
     /// Keep code mode fail-closed when the standalone host is unavailable.
     pub disable_in_process_fallback: bool,
 }
@@ -1269,6 +1272,7 @@ impl Default for CodeModeConfig {
             direct_only_tool_namespaces: Vec::new(),
             hold_dynamic_tools: Vec::new(),
             forward_dynamic_tool_images: Vec::new(),
+            serial_dynamic_tools: Vec::new(),
             disable_in_process_fallback: false,
         }
     }
@@ -2864,6 +2868,7 @@ fn resolve_code_mode_config(config_toml: &ConfigToml) -> CodeModeConfig {
             .code_mode_forward_dynamic_tool_images
             .clone()
             .unwrap_or_default(),
+        serial_dynamic_tools: config_toml.serial_dynamic_tools.clone().unwrap_or_default(),
         disable_in_process_fallback: host
             .and_then(|config| config.disable_in_process_fallback)
             .unwrap_or_default(),
