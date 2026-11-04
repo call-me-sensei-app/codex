@@ -202,7 +202,14 @@ impl ToolCallRuntime {
             .executed_tool_calls
             .record_tool_call(&call, &source, &step_context);
         let router = &step_context.tool_router;
-        let supports_parallel = router.tool_supports_parallel(&call);
+        // Angelo fork: a dynamic tool the client lists in `serial_dynamic_tools` takes the write
+        // lock, as every dynamic tool did before upstream made them parallel (#54654).
+        let supports_parallel = router.tool_supports_parallel(&call)
+            && !crate::tools::code_mode::is_listed_dynamic_tool(
+                &step_context.dynamic_tools,
+                &step_context.turn.config.code_mode.serial_dynamic_tools,
+                &call.tool_name,
+            );
         let tool_runtime = router
             .registered_tool(&call.tool_name)
             .map(|tool| Arc::clone(&tool.runtime));

@@ -89,8 +89,9 @@ impl Drop for PendingHostCall {
 /// `code_mode_forward_dynamic_tool_images` for image delivery) by the name it declared the tool
 /// with (`render`, in whatever namespace, deferred or not), by the name code mode gives it
 /// (`scene__render`), or by the identifier the model calls (`tools.render_preview` for a tool
-/// named `render-preview`). A call to a listed tool for the hold holds its cell.
-pub(super) fn is_listed_dynamic_tool(
+/// named `render-preview`). A call to a listed tool for the hold holds its cell; one listed in
+/// `serial_dynamic_tools` runs one at a time (`ToolCallRuntime::handle_tool_call_with_source`).
+pub(crate) fn is_listed_dynamic_tool(
     dynamic_tools: &[DynamicToolSpec],
     listed: &[String],
     tool_name: &ToolName,

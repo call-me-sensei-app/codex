@@ -1,6 +1,6 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.166.0`) is a minimal fork of
+This branch (`angelo/rust-v0.166.0-call-steps`, `angelo/rust-v0.166.0` plus two patches) is a minimal fork of
 [openai/codex](https://github.com/openai/codex) at tag `rust-v0.166.0`, the
 latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
 build of it and drives `codex app-server` over stdio. Angelo ships on the
@@ -8,7 +8,7 @@ latest stable release: each new one gets a branch `angelo/<tag>` with these
 patches carried over. The previous base, `rust-v0.163.0`, is on
 `angelo/rust-v0.163.0-hold-images`.
 
-The fork carries six patches and will be retired as soon as upstream Codex
+The fork carries eight patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -268,6 +268,62 @@ Example, as a v2 client receives it:
 Upstream has no equivalent.
 
 
+## The patch: which model request wrote a tool call (`item/tool/call` `modelStep`)
+
+A client that answers dynamic tool calls sometimes needs to know whether the model
+could have seen a result when it wrote a call. Angelo holds scene edits after a
+refused edit that may have run until the model has read what changed, and refuses
+an edit written before that read's result reached the model (a code-mode cell that
+reads and then edits). Without this patch the client can only count model requests
+by their usage reports, which fails twice:
+
+* a code-mode cell that yields (`yield_control()`, its yield pragma or the default
+  30 s) keeps running while later requests run, so a call it makes afterwards looks
+  like one of the latest request's although the model wrote it earlier;
+* app-server sends `thread/tokenUsage/updated` only when the provider reports usage,
+  so with a provider that reports none a turn's requests cannot be told apart.
+
+What the patch does:
+
+* A turn numbers its model requests from 0 in the order it sends them
+  (`TurnContext::model_requests`, `StepContext::begin_model_request`, called once per
+  request in `run_turn`; a request's retries run with the same step and keep its
+  number; a same-turn model switch keeps the count).
+* Each dynamic tool call's `item/tool/call` request carries `modelStep`:
+  `writtenIn`, the request that wrote it (for a call a code-mode cell made, the
+  request that wrote the cell, which `CodeModeCellDelegate` keeps across yields);
+  `current`, the turn's latest request when the call was made; and `execCellId`,
+  the cell (absent for a direct call). `modelStep` is absent for a call made with a
+  step no model request ran with. The field is optional and stable (not
+  experimental); a client that does not know it ignores it.
+* The core item (`DynamicToolCallItem.model_step`) carries it on the started item
+  only, so the completed item, the one paginated rollouts keep, is unchanged.
+* The turn announces each request as it numbers it, before building its input:
+  `turn/modelRequestStarted {threadId, turnId, request}` (core
+  `EventMsg::ModelRequestStarted`, not persisted in rollouts; a retry is not
+  announced again). A client learns that a step ended even when the provider
+  reports no usage, and need not count usage reports, which Codex also sends for
+  work that is no model request (a compaction).
+* Nothing else changes: no request bytes and no ordering.
+
+Upstream has no equivalent (`main` on 2026-11-04 has the same `DynamicToolCallParams`).
+
+## The patch: dynamic tools that run one call at a time (`serial_dynamic_tools`)
+
+Upstream 0.164 lets dynamic tool calls run in parallel (#54654): a code-mode cell's
+`Promise.all` sends several `item/tool/call` requests before any is answered. Up to
+0.163 every dynamic call took the tool runtime's write lock, so a client saw one at
+a time. A client written for that (Angelo runs its calls one at a time, and any of
+them may wait for a person's approval) lists its tools:
+`serial_dynamic_tools = ["angelo_scene_program", ...]` (top level, so a Codex without
+the patch ignores it; matched like the hold list: declared name in any namespace,
+code-mode name, or the identifier the model calls). A listed tool's call takes the
+write lock again (`ToolCallRuntime::handle_tool_call_with_source`), exactly as in
+0.163; unlisted tools keep upstream's parallel calls. Empty by default: with no list
+behaviour is exactly upstream's.
+
+Upstream has no equivalent.
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -353,6 +409,25 @@ Upstream has no equivalent.
 * `codex-rs/app-server/tests/suite/v2/model_input_images.rs`: `turn/modelInputImages`
   reaches a v2 client with the image's hash.
 
+* `codex-rs/core/src/session/step_context_tests.rs`: requests numbered in order, a
+  retry keeps its number, a cell's call after later requests names its own request
+  and the latest, a step no request ran with names none, each turn numbers its own.
+* `codex-rs/core/tests/suite/dynamic_tool_call_step.rs` (the real code-mode host): a
+  cell's call before its yield names request 0 as the latest; its call after the
+  yield, while request 1 runs, names request 0 with request 1 as the latest and the
+  same cell; request 1's own cell names request 1 and another cell; the completed
+  item carries no step.
+* `codex-rs/app-server/tests/suite/v2/dynamic_tools.rs` and `thread_unsubscribe.rs`:
+  a direct call's `item/tool/call` names request 0 and no cell.
+  `model_request_started.rs`: a turn of two requests announces 0 and 1, in order.
+  The core suite's `each_model_request_is_announced_once_in_order_before_its_calls`:
+  request 0's announcement comes before its call, request 1's after it.
+
+* `codex-rs/core/tests/suite/serial_dynamic_tools.rs` (the real code-mode host): a
+  `Promise.all` over a listed tool sends its second call only after the first is
+  answered; over an unlisted tool both arrive together. `config_tests.rs`
+  (`load_config_resolves_serial_dynamic_tools`): the key read from TOML.
+
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does. The code-mode suites need
 the `codex-code-mode-host` binary: build it, or point `CARGO_BIN_EXE_codex_code_mode_host`
 at the upstream release's host.
@@ -385,4 +460,7 @@ the `responses_request_compression` function in `codex-rs/core/src/client.rs`,
 whether a yield in `codex-rs/core/src/tools/code_mode/` still reaches the model
 while a dynamic tool call is unanswered, whether a nested tool's images reach the
 model without the script calling `image()`, and whether the app-server protocol has
-a notification that reports the images a model request carried.
+a notification that reports the images a model request carried, whether
+`DynamicToolCallParams` names the model request that wrote a call (and a
+notification announces each request), and whether
+dynamic tools can be made to run one call at a time again.
