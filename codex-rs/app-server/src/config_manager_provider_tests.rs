@@ -320,3 +320,120 @@ name = "Gateway"
     );
     Ok(())
 }
+
+/// Angelo fork: a turn's provider check builds the whole config only when the config layers changed
+/// (`configured_model_provider_id`). The record's provider is replaced by a marker to see whether a check used it.
+#[tokio::test]
+async fn input_checks_rebuild_the_config_only_when_its_layers_change() -> Result<()> {
+    let home = tempdir()?;
+    let config_path = home.path().join("config.toml");
+    let gateway = "model_provider = 'gateway'\n[model_providers.gateway]\nname = 'Gateway'\n";
+    std::fs::write(&config_path, gateway)?;
+    let manager = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf());
+    let current = manager
+        .load_latest_config(Some(home.path().to_path_buf()))
+        .await?;
+    assert_eq!(current.model_provider_id, "gateway");
+    manager
+        .check_thread_model_provider_for_input(&current)
+        .await?;
+    let mark = |manager: &ConfigManager| {
+        manager
+            .provider_checks_lock()
+            .get_mut(current.cwd.as_path())
+            .expect("the full build records its provider")
+            .model_provider_id = "marker".to_string();
+    };
+    let mismatch = |error: std::io::Error| {
+        error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<ModelProviderError>())
+            .cloned()
+    };
+
+    // Unchanged layers: the next input reuses the recorded provider (here the marker), no full build.
+    mark(&manager);
+    assert_eq!(
+        mismatch(
+            manager
+                .check_thread_model_provider_for_input(&current)
+                .await
+                .unwrap_err()
+        ),
+        Some(ModelProviderError::ModelProviderMismatch {
+            model_provider: "gateway".into(),
+            current_model_provider: "marker".into(),
+        })
+    );
+
+    // Any edit to the config, even one unrelated to the provider, builds it again.
+    std::fs::write(
+        &config_path,
+        format!("hide_agent_reasoning = true\n{gateway}"),
+    )?;
+    manager
+        .check_thread_model_provider_for_input(&current)
+        .await?;
+
+    // A provider change is still refused, as upstream refuses it.
+    mark(&manager);
+    std::fs::write(
+        &config_path,
+        "model_provider = 'openai'\n[model_providers.gateway]\nname = 'Gateway'\n",
+    )?;
+    assert_eq!(
+        mismatch(
+            manager
+                .check_thread_model_provider_for_input(&current)
+                .await
+                .unwrap_err()
+        ),
+        Some(ModelProviderError::ModelProviderMismatch {
+            model_provider: "gateway".into(),
+            current_model_provider: "openai".into(),
+        })
+    );
+
+    // A config that no longer loads refuses input and records nothing.
+    std::fs::write(&config_path, "model_provider = [")?;
+    assert!(
+        manager
+            .check_thread_model_provider_for_input(&current)
+            .await
+            .is_err()
+    );
+    std::fs::write(&config_path, gateway)?;
+    manager
+        .check_thread_model_provider_for_input(&current)
+        .await?;
+    Ok(())
+}
+
+/// Angelo fork: each working directory keeps its own record, and the record is bounded.
+#[tokio::test]
+async fn input_check_records_are_per_cwd_and_bounded() -> Result<()> {
+    let home = tempdir()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        "model_provider = 'gateway'\n[model_providers.gateway]\nname = 'Gateway'\n",
+    )?;
+    let manager = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf());
+    let mut folders = Vec::new();
+    for _ in 0..(MAX_PROVIDER_CHECKS + 2) {
+        let folder = tempdir()?;
+        let current = manager
+            .load_latest_config(Some(folder.path().to_path_buf()))
+            .await?;
+        manager
+            .check_thread_model_provider_for_input(&current)
+            .await?;
+        assert!(
+            manager
+                .provider_checks_lock()
+                .contains_key(current.cwd.as_path())
+        );
+        folders.push(folder);
+    }
+    assert!(manager.provider_checks_lock().len() <= MAX_PROVIDER_CHECKS);
+    Ok(())
+}

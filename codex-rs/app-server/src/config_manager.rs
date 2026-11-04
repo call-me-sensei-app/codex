@@ -56,7 +56,24 @@ pub(crate) struct ConfigManager {
     network_policy_snapshot: Arc<RwLock<Option<Arc<ApplicationPolicySnapshot>>>>,
     /// Captured before config loading so a reload also revokes pending startups.
     mcp_ema_cancellation: Arc<Mutex<EmaCancellationRoots>>,
+    /// Angelo fork: the provider each cwd's last full input check resolved, with the config layers it resolved
+    /// it from (`check_thread_model_provider_for_input`).
+    provider_checks: Arc<Mutex<HashMap<PathBuf, ResolvedProviderCheck>>>,
 }
+
+/// Angelo fork: a full config build's provider selection and the layer state it was a function of.
+///
+/// A config's `model_provider_id` is the layer stack's required provider, else its effective `model_provider`,
+/// else `openai` (`Config::load_config_with_layer_stack`), so while the effective layers and requirements are
+/// unchanged the full build would resolve the same provider again.
+struct ResolvedProviderCheck {
+    effective_config: TomlValue,
+    required_model_provider: Option<String>,
+    model_provider_id: String,
+}
+
+/// Angelo fork: distinct working directories whose provider check is kept; past it the record starts over.
+const MAX_PROVIDER_CHECKS: usize = 64;
 
 #[derive(Default)]
 struct EmaCancellationRoots {
@@ -114,6 +131,7 @@ impl ConfigManager {
             network_policy_reload: Arc::new(tokio::sync::Semaphore::new(/*permits*/ 1)),
             network_policy_snapshot: Arc::default(),
             mcp_ema_cancellation: Arc::default(),
+            provider_checks: Arc::default(),
         }
     }
 
@@ -436,19 +454,65 @@ impl ConfigManager {
         current: &Config,
     ) -> std::io::Result<()> {
         self.check_thread_model_provider(current).await?;
-        let configured = self
-            .load_latest_config(Some(current.cwd.to_path_buf()))
+        let configured_provider_id = self
+            .configured_model_provider_id(current.cwd.as_path())
             .await?;
-        if current.model_provider_id != configured.model_provider_id {
+        if current.model_provider_id != configured_provider_id {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 ModelProviderError::ModelProviderMismatch {
                     model_provider: current.model_provider_id.clone(),
-                    current_model_provider: configured.model_provider_id,
+                    current_model_provider: configured_provider_id,
                 },
             ));
         }
         Ok(())
+    }
+
+    /// The provider the current configuration selects for `cwd` (Angelo fork).
+    ///
+    /// Upstream builds the whole config on every input to read it, which also discovers plugins, skills and agent
+    /// roles: real work on every turn. The provider depends only on the config layers (`ResolvedProviderCheck`), so
+    /// the layers are loaded (they are read again every time, so an edited, added or broken config file is seen at
+    /// once) and the full build runs only when they differ from the ones the last build for this `cwd` came from.
+    /// A load failure is returned as before and records nothing.
+    async fn configured_model_provider_id(&self, cwd: &Path) -> std::io::Result<String> {
+        let layers = self
+            .load_config_layers_for_cwd(AbsolutePathBuf::from_absolute_path(cwd)?)
+            .await?;
+        let effective_config = layers.effective_config();
+        let required_model_provider = layers.required_model_provider().map(str::to_string);
+        if let Some(provider_id) = self.provider_checks_lock().get(cwd).and_then(|check| {
+            (check.effective_config == effective_config
+                && check.required_model_provider == required_model_provider)
+                .then(|| check.model_provider_id.clone())
+        }) {
+            return Ok(provider_id);
+        }
+        let configured = self.load_latest_config(Some(cwd.to_path_buf())).await?;
+        // Keyed by the layers this build itself resolved from, never by the ones read above.
+        let check = ResolvedProviderCheck {
+            effective_config: configured.config_layer_stack.effective_config(),
+            required_model_provider: configured
+                .config_layer_stack
+                .required_model_provider()
+                .map(str::to_string),
+            model_provider_id: configured.model_provider_id.clone(),
+        };
+        let mut checks = self.provider_checks_lock();
+        if checks.len() >= MAX_PROVIDER_CHECKS && !checks.contains_key(cwd) {
+            checks.clear();
+        }
+        checks.insert(cwd.to_path_buf(), check);
+        Ok(configured.model_provider_id)
+    }
+
+    fn provider_checks_lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<PathBuf, ResolvedProviderCheck>> {
+        self.provider_checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Installs local policy before cloud access; failed policy loads block traffic while

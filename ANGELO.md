@@ -1,6 +1,6 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.166.0-call-steps`, `angelo/rust-v0.166.0` plus two patches) is a minimal fork of
+This branch (`angelo/rust-v0.166.0-call-steps`, `angelo/rust-v0.166.0` plus three patches) is a minimal fork of
 [openai/codex](https://github.com/openai/codex) at tag `rust-v0.166.0`, the
 latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
 build of it and drives `codex app-server` over stdio. Angelo ships on the
@@ -8,7 +8,7 @@ latest stable release: each new one gets a branch `angelo/<tag>` with these
 patches carried over. The previous base, `rust-v0.163.0`, is on
 `angelo/rust-v0.163.0-hold-images`.
 
-The fork carries eight patches and will be retired as soon as upstream Codex
+The fork carries nine patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -324,6 +324,26 @@ behaviour is exactly upstream's.
 
 Upstream has no equivalent.
 
+## The patch: a turn's provider check reuses an unchanged config
+
+Upstream 0.166 checks, on every `turn/start` and other input, that the thread's
+model provider is still the one the configuration selects (#57840). It finds the
+selected provider by building the whole config, which also discovers plugins,
+skills and agent roles: real file-system work on every turn, about 0.6 ms on an
+idle Mac and tens of milliseconds, with tails in the hundreds, on a busy one.
+
+The provider a config build selects is a function of its layers alone (the
+required provider, else the effective `model_provider`, else `openai`). So
+`ConfigManager::configured_model_provider_id` loads the layers on every input,
+exactly as before (an edited, added or broken config file is seen at once), and
+runs the full build only when the effective layers or the required provider
+differ from those the last full build for that working directory came from. The
+record is keyed by the layers the full build itself used, kept per working
+directory and bounded (64). A load failure refuses input as upstream does and
+records nothing. Every other part of the check is unchanged.
+
+Upstream has no equivalent.
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -427,6 +447,13 @@ Upstream has no equivalent.
   `Promise.all` over a listed tool sends its second call only after the first is
   answered; over an unlisted tool both arrive together. `config_tests.rs`
   (`load_config_resolves_serial_dynamic_tools`): the key read from TOML.
+
+* `codex-rs/app-server/src/config_manager_provider_tests.rs`
+  (`input_checks_rebuild_the_config_only_when_its_layers_change`,
+  `input_check_records_are_per_cwd_and_bounded`): unchanged layers reuse the
+  record (no full build), any edit builds again, a provider change is still
+  refused, a broken config still refuses input; upstream's own
+  `model_provider_enforcement` suite passes unchanged.
 
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does. The code-mode suites need
 the `codex-code-mode-host` binary: build it, or point `CARGO_BIN_EXE_codex_code_mode_host`
