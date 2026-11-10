@@ -8,8 +8,13 @@
 //! other work while they run. It returns once the cell finishes, a wait brings new output, the
 //! cell yields with no host call outstanding, the step is preempted, a wait fails, or
 //! `HOLD_CEILING` passes; output from every wait is returned together. A yield the script asked
-//! for (`yield_control()`, which returns before the timer) is never held, and nothing is held in a
-//! step that steering cannot preempt.
+//! for (`yield_control()`, which returns before the timer) is never held.
+//!
+//! A step steering cannot preempt (instant interrupt off: no preempt token) is held too. There a
+//! steer is read only at the next model request, and a yield only spends that request on a
+//! `wait` poll, from which a model may instead end its turn while the call is still unanswered
+//! (Angelo 1.0.10: a script approval was cancelled 31 s after its card appeared). An interrupt
+//! still ends a hold at once: it aborts the turn and terminates its cells.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -139,10 +144,10 @@ where
     W: FnMut(CellId, Duration) -> F,
     F: Future<Output = Result<WaitOutcome, String>>,
 {
-    // Without a preempt token, a held cell would also hold back the user's steering.
-    let Some(preempt) = preempt else {
-        return response;
-    };
+    // Without a preempt token nothing preempts the step: steering waits for the next model
+    // request either way (module docs), so the hold only ends on its own conditions.
+    let unpreemptible = CancellationToken::new();
+    let preempt = preempt.unwrap_or(&unpreemptible);
     let started = Instant::now();
     let period = yield_time.max(MIN_HOLD_WAIT);
     let mut took = response.code_mode_host_duration().unwrap_or(observed);
