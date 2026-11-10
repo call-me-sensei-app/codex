@@ -2,7 +2,7 @@
 //! the config's `code_mode_hold_dynamic_tools` is unanswered is held open until the answer, so the
 //! model gets the result in one exec output instead of a yield and `wait` requests. A cell that
 //! yields with no such call outstanding (none at all, or an unlisted dynamic tool's), or that asks
-//! to yield with `yield_control()`, still yields.
+//! to yield with `yield_control()`, still yields. The hold works with instant interrupt off too.
 
 use anyhow::Result;
 use codex_core::StartThreadOptions;
@@ -50,6 +50,16 @@ async fn code_mode_test_with_status_tool(server: &wiremock::MockServer) -> Resul
 }
 
 async fn code_mode_test_with_tools(server: &wiremock::MockServer, held: bool) -> Result<TestCodex> {
+    code_mode_test_with(server, held, /*instant_interrupt*/ true).await
+}
+
+/// As `code_mode_test_with_tools`, with instant interrupt on or off (Angelo launches with it off,
+/// so no step has a preempt token).
+async fn code_mode_test_with(
+    server: &wiremock::MockServer,
+    held: bool,
+    instant_interrupt: bool,
+) -> Result<TestCodex> {
     let mut builder = test_codex()
         .with_model_info_override("gpt-5.5", |model_info| {
             model_info.tool_mode = Some(ToolMode::CodeMode);
@@ -59,6 +69,12 @@ async fn code_mode_test_with_tools(server: &wiremock::MockServer, held: bool) ->
                 .features
                 .enable(Feature::CodeMode)
                 .expect("code mode should be enabled");
+            if !instant_interrupt {
+                config
+                    .features
+                    .disable(Feature::InstantInterrupt)
+                    .expect("instant interrupt should be disabled");
+            }
             if held {
                 config.code_mode.hold_dynamic_tools =
                     vec!["workers_status".to_string(), "job_status".to_string()];
@@ -158,8 +174,16 @@ fn exec_output(request: &responses::ResponsesRequest, call_id: &str) -> String {
 
 /// Runs one exec whose `tool` call the client answers after `ANSWER_DELAY`; the exec's output.
 async fn exec_with_slow_answer(held: bool, tool: &str) -> Result<String> {
+    exec_with_slow_answer_in(held, tool, /*instant_interrupt*/ true).await
+}
+
+async fn exec_with_slow_answer_in(
+    held: bool,
+    tool: &str,
+    instant_interrupt: bool,
+) -> Result<String> {
     let server = responses::start_mock_server().await;
-    let test = code_mode_test_with_tools(&server, held).await?;
+    let test = code_mode_test_with(&server, held, instant_interrupt).await?;
     responses::mount_sse_once(
         &server,
         sse(vec![
@@ -213,6 +237,23 @@ async fn exec_with_slow_answer(held: bool, tool: &str) -> Result<String> {
 async fn a_namespaced_tool_listed_by_its_own_name_is_held() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let output = exec_with_slow_answer(/*held*/ true, "more__job_status").await?;
+    assert_eq!(
+        (
+            output.contains("Script completed"),
+            output.contains("worker 1 done")
+        ),
+        (true, true),
+        "{output}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listed_tool_is_held_with_instant_interrupt_off() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    // Angelo's launch: with no preempt token the cell is still held until the answer, so the
+    // model never reads "Script running" and ends its turn with the call unanswered.
+    let output = exec_with_slow_answer_in(/*held*/ true, "workers_status", false).await?;
     assert_eq!(
         (
             output.contains("Script completed"),

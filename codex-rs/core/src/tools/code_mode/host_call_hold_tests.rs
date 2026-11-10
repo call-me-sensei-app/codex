@@ -323,19 +323,32 @@ async fn a_zero_yield_time_waits_at_least_the_floor() {
 }
 
 #[tokio::test]
-async fn no_preempt_preemption_the_ceiling_and_failed_waits_release_the_yield() {
+async fn a_step_steering_cannot_preempt_is_held_too() {
+    // Instant interrupt off (no preempt token): Angelo's launch. The yield is held until the
+    // answer, so the model never gets a "still running" result to end its turn on.
     let pending = PendingHostCalls::default();
-    let _call = pending.start(&cell());
-    let none = ScriptedWaits::new(Vec::new());
-    let unpreemptible = hold(
-        yielded(&["a"], 2000),
+    let call = pending.start(&cell());
+    let waits = ScriptedWaits::new(vec![
+        (Ok(WaitOutcome::LiveCell(yielded(&[], 2000))), None),
+        (Ok(WaitOutcome::LiveCell(result(&["done"], 50))), Some(call)),
+    ]);
+    let response = hold(
+        yielded(&[], 2000),
         YIELD,
         &pending,
         None,
         HOLD_CEILING,
-        &none,
+        &waits,
     )
     .await;
+    assert_eq!((response, waits.count()), (result(&["done"], 4050), 2));
+}
+
+#[tokio::test]
+async fn preemption_the_ceiling_and_failed_waits_release_the_yield() {
+    let pending = PendingHostCalls::default();
+    let _call = pending.start(&cell());
+    let none = ScriptedWaits::new(Vec::new());
     let preempted_token = CancellationToken::new();
     preempted_token.cancel();
     let preempted = hold(
@@ -358,13 +371,8 @@ async fn no_preempt_preemption_the_ceiling_and_failed_waits_release_the_yield() 
     )
     .await;
     assert_eq!(
-        (unpreemptible, preempted, past_ceiling, none.count()),
-        (
-            yielded(&["a"], 2000),
-            yielded(&["a"], 2000),
-            yielded(&["a"], 2000),
-            0
-        )
+        (preempted, past_ceiling, none.count()),
+        (yielded(&["a"], 2000), yielded(&["a"], 2000), 0)
     );
 
     let failures = ScriptedWaits::new(vec![

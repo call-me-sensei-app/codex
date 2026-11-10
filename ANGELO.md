@@ -136,9 +136,15 @@ of 2.
   expected to hold a call for). Every wait's output comes back in that one
   result.
 * Never held: a yield the script asks for (`yield_control()`, which returns well
-  before the yield time), a step steering cannot preempt (no instant-interrupt
-  token), built-in tools (shell, MCP, web search) and cells with no host call
-  pending. Each wait while holding lasts at least 1 s, so a zero yield time does
+  before the yield time), built-in tools (shell, MCP, web search) and cells with
+  no host call pending.
+* A step steering cannot preempt (instant interrupt off, as Angelo launches) is
+  held too: its steers are read at the next model request either way, and a
+  yield only hands the model a `wait` poll it may end the turn from instead,
+  cancelling the unanswered call. Until this fork commit the hold needed the
+  instant-interrupt token, so Angelo 1.0.10's launch (`features.instant_interrupt
+  = false`) never held: a script approval card was cancelled 31 s after it
+  appeared. An interrupt still ends a hold: it aborts the turn and its cells. Each wait while holding lasts at least 1 s, so a zero yield time does
   not poll in a loop.
 * The code-mode host is unchanged.
 
