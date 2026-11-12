@@ -78,6 +78,7 @@ mod fs;
 mod gateway_oauth;
 #[path = "gcp_setup_tests.rs"]
 mod gcp_setup;
+mod gemini_wire;
 mod git_attribution;
 mod guardian_v2;
 mod history_notes_extension;
