@@ -1,0 +1,38 @@
+{
+  "models": [
+    {
+      "slug": "gemini-4-carbon",
+      "display_name": "Gemini 4 Carbon",
+      "description": "Google's Gemini 4 Carbon through the native Gemini API.",
+      "default_reasoning_level": "medium",
+      "supported_reasoning_levels": [
+        {"effort": "low", "description": "Thinks least before answering"},
+        {"effort": "medium", "description": "Google's default thinking level"},
+        {"effort": "high", "description": "Thinks longest for the hardest tasks"}
+      ],
+      "shell_type": "shell_command",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 1,
+      "availability_nux": null,
+      "upgrade": null,
+      "include_skills_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "default_reasoning_summary": "auto",
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": "freeform",
+      "web_search_tool_type": "text",
+      "truncation_policy": {"mode": "tokens", "limit": 10000},
+      "context_window": 1048576,
+      "max_context_window": 1048576,
+      "effective_context_window_percent": 90,
+      "experimental_supported_tools": [],
+      "input_modalities": ["text", "image"],
+      "supports_search_tool": false,
+      "use_responses_lite": false,
+      "supports_reasoning_effort_updates": false
+    }
+  ]
+}

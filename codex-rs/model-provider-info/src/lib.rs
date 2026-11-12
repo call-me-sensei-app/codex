@@ -36,6 +36,7 @@ use std::time::Duration;
 
 mod capabilities;
 mod gateway_oauth;
+mod gemini;
 mod oauth_session;
 pub use capabilities::ModelProviderCapabilities;
 pub use capabilities::RemoteCompactionSupport;
@@ -121,12 +122,16 @@ pub enum WireApi {
     /// The Responses API exposed by OpenAI at `/v1/responses`.
     #[default]
     Responses,
+    /// Google's native Gemini API (`models/{model}:streamGenerateContent`), keyed by API key.
+    /// Angelo fork: see `codex-api/src/gemini`.
+    Gemini,
 }
 
 impl fmt::Display for WireApi {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = match self {
             Self::Responses => "responses",
+            Self::Gemini => "gemini",
         };
         f.write_str(value)
     }
@@ -140,8 +145,12 @@ impl<'de> Deserialize<'de> for WireApi {
         let value = String::deserialize(deserializer)?;
         match value.as_str() {
             "responses" => Ok(Self::Responses),
+            "gemini" => Ok(Self::Gemini),
             "chat" => Err(serde::de::Error::custom(CHAT_WIRE_API_REMOVED_ERROR)),
-            _ => Err(serde::de::Error::unknown_variant(&value, &["responses"])),
+            _ => Err(serde::de::Error::unknown_variant(
+                &value,
+                &["responses", "gemini"],
+            )),
         }
     }
 }
@@ -357,6 +366,9 @@ other non-default provider fields are not supported"
     }
 
     pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.wire_api == WireApi::Gemini {
+            gemini::validate(self)?;
+        }
         if self.is_gcp() {
             self.validate_gcp_credential_file()?;
         }
@@ -546,14 +558,14 @@ other non-default provider fields are not supported"
     /// Effective maximum number of request retries for this provider.
     pub fn request_max_retries(&self) -> u64 {
         self.request_max_retries
-            .unwrap_or(DEFAULT_REQUEST_MAX_RETRIES)
+            .unwrap_or(self.wire_default(DEFAULT_REQUEST_MAX_RETRIES, gemini::REQUEST_MAX_RETRIES))
             .min(MAX_REQUEST_MAX_RETRIES)
     }
 
     /// Effective maximum number of stream reconnection attempts for this provider.
     pub fn stream_max_retries(&self) -> u64 {
         self.stream_max_retries
-            .unwrap_or(DEFAULT_STREAM_MAX_RETRIES)
+            .unwrap_or(self.wire_default(DEFAULT_STREAM_MAX_RETRIES, gemini::STREAM_MAX_RETRIES))
             .min(MAX_STREAM_MAX_RETRIES)
     }
 
@@ -561,7 +573,10 @@ other non-default provider fields are not supported"
     pub fn stream_idle_timeout(&self) -> Duration {
         self.stream_idle_timeout_ms
             .map(Duration::from_millis)
-            .unwrap_or(Duration::from_millis(DEFAULT_STREAM_IDLE_TIMEOUT_MS))
+            .unwrap_or(Duration::from_millis(self.wire_default(
+                DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+                gemini::STREAM_IDLE_TIMEOUT_MS,
+            )))
     }
 
     /// Effective timeout for websocket connect attempts.
