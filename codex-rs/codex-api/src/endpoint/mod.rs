@@ -7,7 +7,7 @@ pub(crate) mod responses;
 pub(crate) mod responses_websocket;
 mod responses_websocket_probe;
 pub(crate) mod search;
-mod session;
+pub(crate) mod session;
 
 pub use images::ImageRequestError;
 pub use images::ImagesClient;

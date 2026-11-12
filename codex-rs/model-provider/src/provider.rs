@@ -40,6 +40,7 @@ use crate::auth::resolve_provider_auth_for_scope;
 use crate::auth::uses_fedramp_api_key;
 use crate::combined_auth::compose_auth;
 use crate::gcp::GcpModelProvider;
+use crate::gemini::GeminiModelProvider;
 use crate::models_endpoint::OpenAiModelsEndpoint;
 use crate::request_setup::resolve_request_auth;
 use crate::workspace_routing::WorkspaceRoutingContext;
@@ -465,6 +466,11 @@ pub(crate) fn create_model_provider_with_runtime(
     auth_manager: Option<Arc<AuthManager>>,
     runtime_auth: Option<(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
 ) -> SharedModelProvider {
+    // Angelo fork: the wire, not the provider's name, selects Gemini (a team gateway route and a
+    // personal API key are both `wire_api = "gemini"`).
+    if provider_info.wire_api == codex_model_provider_info::WireApi::Gemini {
+        return Arc::new(GeminiModelProvider::new(provider_info));
+    }
     if provider_info.is_amazon_bedrock() {
         return Arc::new(AmazonBedrockModelProvider::new(provider_info, auth_manager));
     }

@@ -1,6 +1,6 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.166.0-call-steps`, `angelo/rust-v0.166.0` plus two patches) is a minimal fork of
+This branch (`angelo/rust-v0.166.0-call-steps`, `angelo/rust-v0.166.0` plus three patches) is a minimal fork of
 [openai/codex](https://github.com/openai/codex) at tag `rust-v0.166.0`, the
 latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
 build of it and drives `codex app-server` over stdio. Angelo ships on the
@@ -8,7 +8,7 @@ latest stable release: each new one gets a branch `angelo/<tag>` with these
 patches carried over. The previous base, `rust-v0.163.0`, is on
 `angelo/rust-v0.163.0-hold-images`.
 
-The fork carries eight patches and will be retired as soon as upstream Codex
+The fork carries ten patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -330,6 +330,81 @@ behaviour is exactly upstream's.
 
 Upstream has no equivalent.
 
+## The patch: a native Gemini wire (`wire_api = "gemini"`)
+
+Angelo offers Google's Gemini 4 Carbon as a coding model. Google serves Gemini
+only over its native API and an OpenAI-compatible Chat Completions layer; it has
+no Responses API, and Codex removed Chat Completions. So a provider can now say
+`wire_api = "gemini"`: Codex builds the same request it always builds, and the wire
+sends it to Google's documented `POST {base_url}/models/{model}:streamGenerateContent?alt=sse`
+(`base_url` defaults to `https://generativelanguage.googleapis.com/v1beta`) and turns
+the reply back into the Responses stream events. The agent loop, tools, approvals,
+history and receipts are unchanged; no proxy or extra process is involved.
+
+* **Auth**: Codex's standard provider credentials and nothing of the wire's own:
+  a personal Gemini API key as an `x-goog-api-key` header (`env_http_headers`,
+  marked sensitive so it never reaches debug output), a gateway's key as
+  `Authorization: Bearer` (`env_key`, `experimental_bearer_token` or command `auth`).
+  The key is never put in the URL, and the ChatGPT/OpenAI login is never used;
+  `aws`, `gateway_oauth`, `requires_openai_auth` and `supports_websockets` are
+  refused with this wire. Codex's OpenAI routing headers are not sent to Google.
+* **Request** (`codex-api/src/gemini/request.rs`): leading system and developer
+  messages become `systemInstruction`; the history becomes alternating `user` /
+  `model` `contents` (images as `inlineData`); function calls and their outputs
+  become `functionCall` / `functionResponse` parts with the call's ID (a call ID the
+  wire made up is never sent), a result's images as `inlineData` parts after its
+  response. Images go inline only: a remote URL or file ID fails the request clearly. Effort becomes
+  `thinkingConfig.thinkingLevel` (`low`/`medium`/`high`; Gemini cannot turn thinking
+  off, so lower efforts are `low`, higher ones `high`), reasoning summaries
+  `includeThoughts`, an output schema `responseJsonSchema`. The mapping is a pure
+  function of the history, so the prefix stays byte-identical for Gemini's implicit
+  cache. Hosted tools Gemini cannot run client-side (web search, tool search, image
+  generation, local shell) are not declared; such history items become text.
+* **Tools** (`tools.rs`): function tools become `functionDeclarations` with their
+  JSON schema as `parametersJsonSchema`; freeform tools (code mode's `exec`,
+  `apply_patch`) become functions with one required string argument, `input`,
+  described with the tool's grammar, and come back as `custom_tool_call`; namespaced
+  tools get a Gemini-valid name (`namespace.name`, or joined when the namespace ends
+  in a separator; sanitized and FNV-suffixed past 64 characters) and come back with
+  their namespace.
+* **Thought signatures** (`signature.rs`): Gemini signs parts of its reply and
+  rejects a function-calling step whose signatures are not sent back. Each signature
+  is kept in a reasoning item's `encrypted_content` (the one opaque field Codex keeps
+  for every provider), marked as signing the next part or the previous one, and is
+  put back on that part. A step without one (another model wrote it) gets Google's
+  documented `skip_thought_signature_validator`.
+* **Stream** (`stream.rs`): thought summaries stream as a reasoning item, text as an
+  assistant message, each call as a completed item; `usageMetadata` maps to token
+  usage (prompt and tool-use prompt tokens as input, `cachedContentTokenCount` as
+  cached input, thinking tokens as output and reasoning output). `MAX_TOKENS` is an
+  incomplete response, safety stops a content filter, any other early stop (a
+  malformed function call, for example) or a cut stream an error, never a silent
+  re-send.
+* **Errors** (`error.rs`): Google's statuses become Codex's error kinds. A throttle
+  429 keeps Codex's own HTTP 429 form with the server's `RetryInfo` delay, so it is
+  reported exactly like a Responses 429 Codex did not retry
+  (`responseTooManyFailedAttempts`, status 429); a per-day or billing quota 429 is a
+  usage limit; 503
+  overloaded, 404 model not found, an over-long prompt context window exceeded.
+* **Defaults**: a Gemini provider retries nothing (`request_max_retries = 0`,
+  `stream_max_retries = 0`: a resend repeats the whole prompt and its thinking; the
+  host decides) and waits 15 minutes of stream silence (`stream_idle_timeout_ms =
+  900000`; Gemini thinking models can be silent for minutes and Google recommends
+  timeouts of at least 15 minutes). Explicit settings still win.
+* **Release check**: `codex -c model_provider="p" -c model_providers.p.name="p" -c
+  model_providers.p.wire_api="gemini" debug models` runs offline and prints the
+  catalog with `gemini-4-carbon`; a Codex without the wire refuses the value.
+* **Catalog** (`model-provider/src/gemini/`): the provider lists the Gemini models
+  this wire is verified with, today only `gemini-4-carbon` (1,048,576-token window,
+  low/medium/high, medium by default), unless the config supplies a catalog.
+
+Upstream hot spots are kept small: the `WireApi` enum (`model-provider-info`; its
+Gemini defaults and checks live in `model-provider-info/src/gemini.rs`) and its
+thread-config proto value, one branch in `core/src/client.rs` that picks the Gemini
+client inside the existing HTTP executor, and one line in the provider factory.
+
+Upstream has no equivalent.
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -434,6 +509,23 @@ Upstream has no equivalent.
   answered; over an unlisted tool both arrive together. `config_tests.rs`
   (`load_config_resolves_serial_dynamic_tools`): the key read from TOML.
 
+* `codex-rs/app-server/src/config_manager_provider_tests.rs`
+  (`input_checks_rebuild_the_config_only_when_its_layers_change`,
+  `input_check_records_are_per_cwd_and_bounded`): unchanged layers reuse the
+  record (no full build), any edit builds again, a provider change is still
+  refused, a broken config still refuses input; upstream's own
+  `model_provider_enforcement` suite passes unchanged.
+
+* Gemini wire (`codex-rs/codex-api/src/gemini/*_tests.rs`): history, tool, effort and
+  schema mapping, signature round trips, stream events and finish reasons, usage,
+  Google error kinds, the client's URL, key header and idle timeout.
+  `codex-rs/model-provider/src/gemini/gemini_tests.rs`: provider selection by wire,
+  key auth, defaults, catalog. `model_provider_info_tests.rs`: the wire's TOML, its
+  retry/idle defaults and refused combinations. End to end,
+  `codex-rs/core/tests/suite/gemini_wire.rs`: a full tool-calling turn against a
+  fake Gemini endpoint (call, host answer, replayed signature, reply, usage) and a
+  throttle 429 that ends the turn as Codex's unretried 429 without a resend.
+
 Run them with `RUST_MIN_STACK=8388608`, as upstream CI does. The code-mode suites need
 the `codex-code-mode-host` binary: build it, or point `CARGO_BIN_EXE_codex_code_mode_host`
 at the upstream release's host.
@@ -469,4 +561,5 @@ model without the script calling `image()`, and whether the app-server protocol 
 a notification that reports the images a model request carried, whether
 `DynamicToolCallParams` names the model request that wrote a call (and a
 notification announces each request), and whether
-dynamic tools can be made to run one call at a time again.
+dynamic tools can be made to run one call at a time again, and whether Codex speaks
+Gemini's native API or Google serves the Responses API.
