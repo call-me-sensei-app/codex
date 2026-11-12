@@ -7729,6 +7729,13 @@
             "responses"
           ],
           "type": "string"
+        },
+        {
+          "description": "Google's native Gemini API (`models/{model}:streamGenerateContent`), keyed by API key. Angelo fork: see `codex-api/src/gemini`.",
+          "enum": [
+            "gemini"
+          ],
+          "type": "string"
         }
       ]
     },
