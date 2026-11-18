@@ -17,6 +17,7 @@ use super::tools::ToolTable;
 use super::tools::function_declarations;
 use crate::common::ResponsesApiRequest;
 use crate::error::ApiError;
+use codex_protocol::models::AudioReference;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -446,7 +447,7 @@ fn content_part(item: &ContentItem) -> Result<Value, ApiError> {
             Ok(json!({"text": text}))
         }
         ContentItem::InputImage { image, .. } => image_part(image),
-        ContentItem::InputAudio { audio_url } => media_part(audio_url, "audio"),
+        ContentItem::InputAudio { audio } => audio_part(audio),
     }
 }
 
@@ -457,6 +458,18 @@ fn image_part(image: &ImageReference) -> Result<Value, ApiError> {
         ImageReference::Inline { image_url } => media_part(image_url, "image"),
         ImageReference::File { .. } => Err(ApiError::InvalidRequest {
             message: "The Gemini wire sends images inline only; an uploaded-file image cannot be \
+sent to Gemini."
+                .to_string(),
+        }),
+    }
+}
+
+/// Audio as Gemini `inlineData`, inline only, as images are.
+fn audio_part(audio: &AudioReference) -> Result<Value, ApiError> {
+    match audio {
+        AudioReference::Inline { audio_url } => media_part(audio_url, "audio"),
+        AudioReference::File { .. } => Err(ApiError::InvalidRequest {
+            message: "The Gemini wire sends audio inline only; an uploaded-file audio clip cannot be \
 sent to Gemini."
                 .to_string(),
         }),
@@ -490,8 +503,8 @@ fn output_text_and_media(body: &FunctionCallOutputBody) -> Result<(String, Vec<V
                     FunctionCallOutputContentItem::InputImage { image, .. } => {
                         media.push(image_part(image)?);
                     }
-                    FunctionCallOutputContentItem::InputAudio { audio_url } => {
-                        media.push(media_part(audio_url, "audio")?);
+                    FunctionCallOutputContentItem::InputAudio { audio } => {
+                        media.push(audio_part(audio)?);
                     }
                     FunctionCallOutputContentItem::EncryptedContent { .. } => {}
                 }

@@ -311,6 +311,7 @@ impl GeminiStreamState {
             Some("MAX_TOKENS") => {
                 return Err(ApiError::ResponseIncomplete(Box::new(
                     ResponseIncompleteError {
+                        partial_output: Vec::new(),
                         reason: "max_output_tokens".to_string(),
                         response_id: Some(response_id),
                         token_usage: self.usage,
@@ -342,6 +343,7 @@ impl GeminiStreamState {
             response_id,
             token_usage: self.usage,
             usage_metadata: None,
+            reasoning_removals: None,
             end_turn: None,
         });
         Ok(events)
