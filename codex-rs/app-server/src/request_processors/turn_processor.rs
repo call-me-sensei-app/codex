@@ -729,7 +729,7 @@ impl TurnRequestProcessor {
                         root_turn_id: params.root_turn_id,
                         final_output_json_schema: params.output_schema,
                         service_tier: params.service_tier_for_turn,
-                        prompt_cache_ttl: None,
+                        prompt_cache_ttl: params.prompt_cache_ttl.map(Into::into),
                         cyber_access_program: params.cyber_access_program.map(Into::into),
                         ..Default::default()
                     })

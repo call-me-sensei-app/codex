@@ -5292,6 +5292,7 @@ fn turn_start_params_preserve_explicit_null_service_tier() {
         multi_agent_mode: None,
         personality: None,
         cyber_access_program: None,
+        prompt_cache_ttl: None,
     };
     let serialized_without_override =
         serde_json::to_value(&without_override).expect("params should serialize");
@@ -5670,4 +5671,27 @@ fn an_undated_live_voice_item_preserves_its_wire_shape() {
     });
     let item: ThreadRealtimeItem = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(item).unwrap(), wire);
+}
+
+#[test]
+fn turn_start_prompt_cache_ttl_uses_the_responses_wire_values() {
+    let params: TurnStartParams = serde_json::from_value(json!({
+        "threadId": "thread_123",
+        "input": [],
+        "promptCacheTtl": "12h",
+    }))
+    .expect("params should deserialize");
+    assert_eq!(params.prompt_cache_ttl, Some(PromptCacheTtl::TwelveHours));
+    assert_eq!(
+        codex_protocol::turn_input::PromptCacheTtl::from(PromptCacheTtl::ThirtyMinutes),
+        codex_protocol::turn_input::PromptCacheTtl::ThirtyMinutes
+    );
+    assert!(
+        serde_json::from_value::<TurnStartParams>(json!({
+            "threadId": "thread_123",
+            "input": [],
+            "promptCacheTtl": "1h",
+        }))
+        .is_err()
+    );
 }

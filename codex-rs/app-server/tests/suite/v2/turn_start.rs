@@ -41,6 +41,7 @@ use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::PatchApplyStatus;
 use codex_app_server_protocol::PatchChangeKind;
+use codex_app_server_protocol::PromptCacheTtl;
 use codex_app_server_protocol::RawResponseCompletedNotification;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequest;
@@ -1291,6 +1292,53 @@ async fn turn_start_sends_service_tier_id_to_model_request() -> Result<()> {
         );
     }
 
+    Ok(())
+}
+
+// Angelo fork: turn/start.promptCacheTtl reaches the turn's Responses request as
+// prompt_cache_options.ttl, only for the turn that set it.
+#[tokio::test]
+async fn turn_start_sends_prompt_cache_ttl_for_that_turn_only() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let body = responses::sse(vec![
+        responses::ev_response_created("resp-1"),
+        responses::ev_assistant_message("msg-1", "Done"),
+        responses::ev_completed("resp-1"),
+    ]);
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    write_models_cache(codex_home.path()).await?;
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+    let ThreadStartResponse { thread, .. } = mcp.start_thread(ThreadStartParams::default()).await?;
+
+    for (ttl, expected) in [
+        (Some(PromptCacheTtl::TwelveHours), Some(json!({ "ttl": "12h" }))),
+        (Some(PromptCacheTtl::ThirtyMinutes), Some(json!({ "ttl": "30m" }))),
+        (None, None),
+    ] {
+        let response_mock = responses::mount_sse_once(&server, body.clone()).await;
+        mcp.start_turn_and_wait_for_completion(TurnStartParams {
+            thread_id: thread.id.clone(),
+            prompt_cache_ttl: ttl,
+            input: vec![V2UserInput::Text {
+                text: "Hello".to_string(),
+                text_elements: Vec::new(),
+            }],
+            ..Default::default()
+        })
+        .await?;
+        assert_eq!(
+            response_mock
+                .single_request()
+                .body_json()
+                .get("prompt_cache_options")
+                .cloned(),
+            expected
+        );
+    }
     Ok(())
 }
 
