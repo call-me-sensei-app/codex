@@ -1,14 +1,23 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.166.0-call-steps`, `angelo/rust-v0.166.0` plus three patches) is a minimal fork of
-[openai/codex](https://github.com/openai/codex) at tag `rust-v0.166.0`, the
-latest stable Codex CLI release. Angelo, a Blender-based 3D app, bundles a
+This branch (`angelo/rust-v0.170.0`) is a minimal fork of
+[openai/codex](https://github.com/openai/codex) at tag `rust-v0.170.0`, the
+latest stable Codex CLI release (2026-11-17, the first whose bundled model
+catalog lists GPT-6.2 Astra and Sol). Angelo, a Blender-based 3D app, bundles a
 build of it and drives `codex app-server` over stdio. Angelo ships on the
 latest stable release: each new one gets a branch `angelo/<tag>` with these
-patches carried over. The previous base, `rust-v0.163.0`, is on
-`angelo/rust-v0.163.0-hold-images`.
+patches carried over. The previous base, `rust-v0.166.0`, is on
+`angelo/rust-v0.166.0-gemini-wire`.
 
-The fork carries ten patches and will be retired as soon as upstream Codex
+Carried to 0.170 (the 0.166 patches with two adaptations, named in their
+sections): every 0.166 patch but one. **Dropped**, because upstream now covers
+it: "a turn's provider check reuses an unchanged config". Upstream #59503
+keeps a loaded thread on its retained provider and no longer builds the whole
+config on each input, so there is nothing left to reuse. **New**:
+`turn/start.promptCacheTtl`, and the code-mode `image()` detail patch (carried
+from `angelo/image-detail-tolerant`, which never reached a pinned build).
+
+The fork carries eleven patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -86,8 +95,8 @@ In code mode the model's JavaScript runs in the separate `codex-code-mode-host`,
 which reports a failed cell as the error's `stack` text. A runtime error's stack
 names the position (`at exec_main.mjs:3:12`), but a syntax error's is only the
 message (`SyntaxError: missing ) after argument list`), so the model has to guess
-where its typo is; models were seen re-sending the same typo. Angelo ships
-OpenAI's signed host unchanged, so the position is found on this side:
+where its typo is; models were seen re-sending the same typo. The position is
+found on this side, from the host's text and the cell's source:
 
 * `codex-code-mode-diagnostics` (new crate) takes the host's error text and the
   cell's source. A runtime error uses its first `exec_main.mjs` frame. A syntax
@@ -103,6 +112,11 @@ OpenAI's signed host unchanged, so the position is found on this side:
   as it was, and a successful cell's output never changes.
 * The cell's source is kept per live cell (bounded to 32 cells), so a runtime
   error that arrives through `wait` is located too.
+* Since 0.169 (#59973) core's local host bounds each observation itself
+  (server-side truncation) and writes the "Script error" text into it. Core
+  then appends the location block as one short text item of its own, after the
+  host's output, which stays as the host wrote it. With client-side truncation
+  (another session provider) the block joins the error text, as before.
 
 Upstream has no equivalent; the position could come from the host itself once
 it reports V8's message location.
@@ -146,7 +160,7 @@ of 2.
   = false`) never held: a script approval card was cancelled 31 s after it
   appeared. An interrupt still ends a hold: it aborts the turn and its cells. Each wait while holding lasts at least 1 s, so a zero yield time does
   not poll in a loop.
-* The code-mode host is unchanged.
+* The code-mode host is unchanged by this patch.
 
 Upstream has no equivalent.
 
@@ -197,7 +211,7 @@ nothing a script gave `image()`.
   `[image delivered]`; the rest of the text is unchanged byte for byte, and only
   a data URL whose bytes hash to a delivered picture is replaced, so no content
   is lost.
-* The code-mode host is unchanged.
+* The code-mode host is unchanged by this patch.
 
 Upstream has no equivalent.
 
@@ -405,6 +419,39 @@ client inside the existing HTTP executor, and one line in the provider factory.
 
 Upstream has no equivalent.
 
+## The patch: a turn's prompt-cache lifetime (`turn/start.promptCacheTtl`)
+
+Upstream 0.168 (#59480) carries a per-turn `PromptCacheTtl` (`30m`, `12h`)
+through core and compaction into `prompt_cache_options.ttl` on Responses HTTP
+and WebSocket requests, but app-server always passes none. `turn/start` now
+takes an optional, experimental `promptCacheTtl` (`"30m"` or `"12h"`), used for
+the turn that request starts; omitted, the request sends no
+`prompt_cache_options`, as upstream does. It does not stick to later turns or
+change a turn being steered. A 12-hour write costs twice the input rate
+(OpenAI's model pages), so a client sets it only where a longer lifetime pays.
+
+* `app-server/tests/suite/v2/turn_start.rs`
+  (`turn_start_sends_prompt_cache_ttl_for_that_turn_only`) and the protocol's
+  wire test (`turn_start_prompt_cache_ttl_uses_the_responses_wire_values`).
+
+Upstream has the core plumbing only.
+
+## The patch: `image()` ignores a detail that is not a string
+
+Code mode's `image(value, detail)` threw "image detail must be a string when
+provided" for any other second argument. `views.forEach(image)` passes each
+array index there, so the cell failed after the tool calls it made had already
+run, and the pictures were lost (8 of 16 GPT-6.1 Sol one-shot trials in
+Angelo, 2026-10-18). A second argument that is not a string is now ignored, as
+`undefined` and `null` were; a string is still checked against the details.
+The patch is in `codex-rs/code-mode-runtime/src/runtime/callbacks.rs` and runs
+in `codex-code-mode-host`, which Angelo builds from this branch.
+
+* `codex-rs/code-mode-runtime/src/service_tests.rs`
+  (`image_helper_ignores_a_second_argument_that_is_not_a_string`).
+
+Upstream has no equivalent.
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -545,9 +592,10 @@ strip -S -x target/aarch64-apple-darwin/release/codex
 ```
 
 Code mode runs in a separate `codex-code-mode-host` executable, found next to
-`codex`. The patches do not touch it, so the upstream build of the same release
-works unchanged; building it here also needs the prebuilt V8 archive that the
-`v8` crate downloads.
+`codex`. Angelo builds it from this branch too (`--bin codex-code-mode-host`;
+the `image()` patch runs there), which needs the prebuilt V8 archive that the
+`v8` crate downloads (OpenAI's `rusty-v8-v152.2.0` release assets, pinned in
+`MODULE.bazel`; the same as 0.166's).
 
 ## Retiring the fork
 
