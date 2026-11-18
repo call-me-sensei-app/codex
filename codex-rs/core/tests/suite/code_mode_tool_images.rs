@@ -559,6 +559,12 @@ async fn replay_group(group: &str, check: fn(Case, Vec<String>) -> CheckFuture) 
 
 type CheckFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
 
+/// Whether a cell hands `image` to an array method as its callback, so it gets an index as its detail.
+fn passes_image_as_callback(source: &str) -> bool {
+    let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("forEach(image)") || compact.contains(".map(image)")
+}
+
 /// Lost pictures arrive exactly once; nothing else changes.
 fn check_lost(case: Case, images: Vec<String>) -> CheckFuture {
     Box::pin(async move {
@@ -575,17 +581,27 @@ fn check_lost(case: Case, images: Vec<String>) -> CheckFuture {
         for run in [&upstream, &listed, &unlisted] {
             anyhow::ensure!(run.unanswered.is_empty(), "{name}: {:?}", run.unanswered);
         }
-        // The replay reproduces the recording: the same pictures reach the model upstream.
+        // The replay reproduces the recording: the same pictures reach the model upstream. A cell that passes
+        // image() as a callback (forEach(image), map(image)) gave it an index as its detail and threw; the
+        // runtime's image() patch now ignores that argument, so even without a list each picture arrives once.
         let recorded = case
             .recorded_responses
             .iter()
             .flat_map(|response| response.images.clone())
             .collect::<Vec<_>>();
-        anyhow::ensure!(
-            all_images(&upstream, &images) == recorded,
-            "{name}: upstream replay {:?} != recorded {recorded:?}",
-            all_images(&upstream, &images)
-        );
+        if passes_image_as_callback(&case.source) {
+            anyhow::ensure!(
+                image_counts(&case, &upstream, &images) == vec![1; case.image_count],
+                "{name}: image() as a callback, counts {:?}",
+                image_counts(&case, &upstream, &images)
+            );
+        } else {
+            anyhow::ensure!(
+                all_images(&upstream, &images) == recorded,
+                "{name}: upstream replay {:?} != recorded {recorded:?}",
+                all_images(&upstream, &images)
+            );
+        }
         anyhow::ensure!(
             image_counts(&case, &listed, &images) == vec![1; case.image_count],
             "{name}: listed counts {:?}",
