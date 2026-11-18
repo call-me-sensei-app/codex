@@ -445,7 +445,11 @@ run, and the pictures were lost (8 of 16 GPT-6.1 Sol one-shot trials in
 Angelo, 2026-10-18). A second argument that is not a string is now ignored, as
 `undefined` and `null` were; a string is still checked against the details.
 The patch is in `codex-rs/code-mode-runtime/src/runtime/callbacks.rs` and runs
-in `codex-code-mode-host`, which Angelo builds from this branch.
+in `codex-code-mode-host`, which Angelo builds from this branch. On 0.170 the
+detail is parsed by upstream's `parse_image_detail_value`, which still throws
+for any value other than a string, `null` or `undefined`; the patch filters at
+the call site (`image_callback`): a second argument that is not a string is
+never passed on, so the parser sees none and a string is checked as before.
 
 * `codex-rs/code-mode-runtime/src/service_tests.rs`
   (`image_helper_ignores_a_second_argument_that_is_not_a_string`).
