@@ -2976,6 +2976,14 @@
       ],
       "type": "string"
     },
+    "PromptCacheTtl": {
+      "description": "Minimum lifetime requested for the prompt cache entries a turn writes.",
+      "enum": [
+        "30m",
+        "12h"
+      ],
+      "type": "string"
+    },
     "ProviderSettingsPatch": {
       "description": "Omitted patch fields preserve their values. Explicit null clears a nullable field.",
       "oneOf": [
