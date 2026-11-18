@@ -3103,6 +3103,17 @@
         "callId": {
           "type": "string"
         },
+        "modelStep": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DynamicToolCallStep"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which model request of the turn wrote this call, and which one is the turn's latest (Angelo fork). Absent when the call ran outside a numbered model request."
+        },
         "namespace": {
           "type": [
             "string",
@@ -3147,6 +3158,35 @@
         "success"
       ],
       "title": "DynamicToolCallResponse",
+      "type": "object"
+    },
+    "DynamicToolCallStep": {
+      "description": "Which model request of its turn wrote a dynamic tool call (Angelo fork).\n\nA turn numbers its model requests from 0 in the order it sends them; a retried request keeps its number. A call the model made directly was written by the request whose output holds it; a call a code-mode cell made, by the request that wrote the cell, even when the cell yielded and later requests ran. So a client can tell whether the model could have seen a result before it wrote a call: only a request numbered after the one in progress when that result arrived could have.",
+      "properties": {
+        "current": {
+          "description": "The turn's latest request when the call was made: equal to `writtenIn` for a direct call or a cell that has not yielded, later for a cell still running after it yielded.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "execCellId": {
+          "description": "The code-mode cell that made the call; absent for a call the model made directly.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writtenIn": {
+          "description": "The request that wrote the call (or the cell that made it).",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "current",
+        "writtenIn"
+      ],
       "type": "object"
     },
     "ExecCommandApprovalParams": {
@@ -5376,6 +5416,26 @@
             "params"
           ],
           "title": "Turn/modelInputImagesNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "turn/modelRequestStarted"
+              ],
+              "title": "Turn/modelRequestStartedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/v2/ModelRequestStartedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Turn/modelRequestStartedNotification",
           "type": "object"
         },
         {
@@ -17125,6 +17185,30 @@
         ],
         "type": "object"
       },
+      "ModelRequestStartedNotification": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Angelo fork: the turn is sending its model request `request`, numbered from 0 in the order the turn sends them, as `item/tool/call`'s `modelStep` numbers them (a retried request is not announced again). Sent before the request's input is built: a tool result that reaches the turn after it can only be seen by a later request.",
+        "properties": {
+          "request": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request",
+          "threadId",
+          "turnId"
+        ],
+        "title": "ModelRequestStartedNotification",
+        "type": "object"
+      },
       "ModelRerouteReason": {
         "enum": [
           "highRiskCyberActivity"
@@ -19612,6 +19696,14 @@
         "enum": [
           "position",
           "recencyAt"
+        ],
+        "type": "string"
+      },
+      "PromptCacheTtl": {
+        "description": "Minimum lifetime requested for the prompt cache entries a turn writes.",
+        "enum": [
+          "30m",
+          "12h"
         ],
         "type": "string"
       },
