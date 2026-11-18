@@ -394,6 +394,7 @@ async fn cache_affinity_key_requires_experimental_api_capability() -> Result<()>
             },
             Some(InitializeCapabilities {
                 explicit_gateway_oauth: false,
+                required_human_approval: false,
                 experimental_api: false,
                 request_attestation: false,
                 opt_out_notification_methods: None,
