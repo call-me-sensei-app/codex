@@ -4650,7 +4650,8 @@ throw new Error("boom");
 
     let req = second_mock.single_request();
     let items = custom_tool_output_items(&req, "call-1");
-    assert_eq!(items.len(), 4);
+    // Angelo fork: the host writes and bounds the error (item 3); the failing line follows as one item of its own.
+    assert_eq!(items.len(), 5);
     assert_regex_match(
         concat!(
             r"(?s)\A",
@@ -4669,6 +4670,10 @@ Error:\ boom\n
 \z
 "#,
         text_item(&items, /*index*/ 3),
+    );
+    assert_eq!(
+        text_item(&items, /*index*/ 4),
+        "Line 4, column 7 of the cell:\n  4 | throw new Error(\"boom\");\n    |       ^"
     );
 
     Ok(())
