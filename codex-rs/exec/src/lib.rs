@@ -1338,6 +1338,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                         collaboration_mode: None,
                         multi_agent_mode: None,
                         cyber_access_program,
+                        prompt_cache_ttl: None,
                     },
                 },
                 "turn/start",
