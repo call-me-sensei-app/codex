@@ -25,6 +25,7 @@ fn request(input: Vec<ResponseItem>, tools: Value) -> ResponsesApiRequest {
         stream_options: None,
         include: Vec::new(),
         prompt_cache_key: None,
+        prompt_cache_options: None,
         text: None,
         client_metadata: None,
         access_programs: None,

@@ -2317,6 +2317,7 @@ image("data:image/png;base64,CCC", { detail: "low" });
                     detail: Some(crate::DEFAULT_IMAGE_DETAIL),
                 })
                 .collect(),
+            result_buffered_for: Duration::ZERO,
             error_text: None,
         }
     );
