@@ -141,6 +141,27 @@ pub enum CyberAccessProgram {
     DaybreakRed,
 }
 
+/// Minimum lifetime requested for the prompt cache entries a turn writes.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[ts(export_to = "v2/")]
+pub enum PromptCacheTtl {
+    #[serde(rename = "30m")]
+    #[ts(rename = "30m")]
+    ThirtyMinutes,
+    #[serde(rename = "12h")]
+    #[ts(rename = "12h")]
+    TwelveHours,
+}
+
+impl From<PromptCacheTtl> for codex_protocol::turn_input::PromptCacheTtl {
+    fn from(value: PromptCacheTtl) -> Self {
+        match value {
+            PromptCacheTtl::ThirtyMinutes => Self::ThirtyMinutes,
+            PromptCacheTtl::TwelveHours => Self::TwelveHours,
+        }
+    }
+}
+
 impl From<CyberAccessProgram> for CoreCyberAccessProgram {
     fn from(value: CyberAccessProgram) -> Self {
         match value {
@@ -311,6 +332,14 @@ pub struct TurnStartParams {
     #[experimental("turn/start.cyberAccessProgram")]
     #[ts(optional = nullable)]
     pub cyber_access_program: Option<CyberAccessProgram>,
+
+    /// EXPERIMENTAL - The minimum lifetime of the prompt cache entries this
+    /// turn writes (`prompt_cache_options.ttl` on its Responses requests), when
+    /// this request starts a new turn. Omitted sends none: the provider's
+    /// default. Does not change later turns or a turn being steered.
+    #[experimental("turn/start.promptCacheTtl")]
+    #[ts(optional = nullable)]
+    pub prompt_cache_ttl: Option<PromptCacheTtl>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
