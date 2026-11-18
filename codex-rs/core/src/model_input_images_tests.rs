@@ -489,6 +489,7 @@ fn only_model_output_or_completion_shows_the_input_was_consumed() {
             response_id: "resp".to_string(),
             token_usage: None,
             usage_metadata: None,
+            reasoning_removals: None,
             end_turn: None,
         },
     ];
