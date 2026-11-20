@@ -552,10 +552,7 @@ async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_hom
             .await?;
         // The test harness adds its own settings to config.toml at launch: compare with the file as launched.
         let launched_config = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
-        assert!(
-            launched_config.contains(user_config),
-            "{launched_config}"
-        );
+        assert!(launched_config.contains(user_config), "{launched_config}");
 
         let start_id = app_server
             .send_thread_start_request(ThreadStartParams {
