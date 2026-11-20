@@ -462,6 +462,15 @@ async fn ignore_user_config_skips_config_toml_but_keeps_auth_and_overrides() -> 
             error.error.message
         );
         assert_eq!(
+            error
+                .error
+                .data
+                .as_ref()
+                .and_then(|data| data.get("config_write_error_code")),
+            Some(&json!("configLayerReadonly")),
+            "{extra:?}"
+        );
+        assert_eq!(
             std::fs::read_to_string(codex_home.path().join("config.toml"))?,
             launched_config
         );
@@ -510,12 +519,16 @@ async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_hom
         )?;
         let workspace = TempDir::new()?;
         std::fs::create_dir(workspace.path().join(".git"))?;
+        // A project's own config applies only once the project is trusted.
+        std::fs::create_dir(workspace.path().join(".codex"))?;
+        std::fs::write(
+            workspace.path().join(".codex/config.toml"),
+            "model = \"from-project\"\n",
+        )?;
         // Both launches name the same provider on the command line: no request is sent to it here.
         let mut args = vec![
             "-c",
             "features.plugins=false",
-            "-c",
-            "model=\"mock-model\"",
             "-c",
             "model_provider=\"mock_provider\"",
             "-c",
@@ -540,7 +553,7 @@ async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_hom
         // The test harness adds its own settings to config.toml at launch: compare with the file as launched.
         let launched_config = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
         assert!(
-            launched_config.starts_with(user_config),
+            launched_config.contains(user_config),
             "{launched_config}"
         );
 
@@ -562,6 +575,14 @@ async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_hom
             "ignore={ignore}: {:?}",
             started.instruction_sources
         );
+        // Without the flag the trust written for the writable cwd loads the project's config; with it, neither the
+        // persisted nor an in-memory trust does.
+        assert_eq!(
+            started.model == "from-project",
+            !ignore,
+            "ignore={ignore}: {}",
+            started.model
+        );
         let config_after = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
         if ignore {
             assert_eq!(config_after, launched_config, "ignore={ignore}");
@@ -579,14 +600,46 @@ async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_hom
         for (method, params) in [
             (
                 "skills/config/write",
-                json!({"name": "some-skill", "enabled": false}),
+                Some(json!({"name": "some-skill", "enabled": false})),
+            ),
+            (
+                "externalAgentConfig/import",
+                Some(json!({"migrationItems": []})),
             ),
             (
                 "marketplace/add",
-                json!({"source": "https://example.invalid/marketplace.git"}),
+                Some(json!({"source": "https://example.invalid/marketplace.git"})),
+            ),
+            (
+                "marketplace/remove",
+                Some(json!({"marketplaceName": "some-marketplace"})),
+            ),
+            ("marketplace/upgrade", Some(json!({}))),
+            ("plugin/install", Some(json!({"pluginName": "some-plugin"}))),
+            (
+                "plugin/uninstall",
+                Some(json!({"pluginId": "some-plugin@some-marketplace"})),
+            ),
+            ("plugin/reconcile", Some(json!({}))),
+            (
+                "plugin/share/checkout",
+                Some(json!({"remotePluginId": "some-share"})),
+            ),
+            (
+                "plugin/share/save",
+                Some(json!({"pluginPath": workspace.path().join("plugin").display().to_string()})),
+            ),
+            (
+                "plugin/share/delete",
+                Some(json!({"remotePluginId": "some-share"})),
+            ),
+            ("memory/reset", None),
+            (
+                "windowsSandbox/setupStart",
+                Some(json!({"mode": "unelevated"})),
             ),
         ] {
-            let request_id = app_server.send_raw_request(method, Some(params)).await?;
+            let request_id = app_server.send_raw_request(method, params).await?;
             let error = timeout(
                 Duration::from_secs(30),
                 app_server.read_stream_until_error_message(RequestId::Integer(request_id)),

@@ -64,7 +64,8 @@ pub struct Cli {
     #[arg(long = "ephemeral", global = true, default_value_t = false)]
     pub ephemeral: bool,
 
-    /// Do not load `$CODEX_HOME/config.toml`; auth still uses `CODEX_HOME`.
+    /// Do not load `$CODEX_HOME/config.toml`, `.env` or `AGENTS.md`, and never write them; auth still uses
+    /// `CODEX_HOME` (a keyring sign-in needs `-c cli_auth_credentials_store=keyring`).
     #[arg(long = "ignore-user-config", global = true, default_value_t = false)]
     pub ignore_user_config: bool,
 

@@ -759,7 +759,9 @@ fn apply_blocking_to_resolved_file(
         return Ok(());
     }
     // Angelo fork: covers every ConfigEditsBuilder writer (project trust, skill MCP dependencies, plugin-install
-    // declines, Windows sandbox mode, MCP "always allow", skills/config/write) under --ignore-user-config.
+    // declines, Windows sandbox mode, MCP "always allow", skills/config/write) under --ignore-user-config. It also
+    // refuses writes to a project's .codex/config.toml (MCP "always allow" for a project server): intended, as project
+    // layers are untrusted under the flag and the process edits no configuration it does not load.
     codex_config::ensure_user_config_writable()?;
 
     let write_paths = resolve_symlink_write_paths(resolved_config_file)?;

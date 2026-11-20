@@ -2180,6 +2180,12 @@ fn changes_person_codex_home(request: &ClientRequest) -> bool {
             | ClientRequest::PluginInstall { .. }
             | ClientRequest::PluginUninstall { .. }
             | ClientRequest::PluginReconcile { .. }
+            // ~/plugins, ~/.agents/plugins/marketplace.json and $CODEX_HOME/.tmp share paths.
+            | ClientRequest::PluginShareCheckout { .. }
+            | ClientRequest::PluginShareSave { .. }
+            | ClientRequest::PluginShareDelete { .. }
+            // The person's own Codex memories ($CODEX_HOME/memories and their rows).
+            | ClientRequest::MemoryReset { .. }
             | ClientRequest::WindowsSandboxSetupStart { .. }
     )
 }

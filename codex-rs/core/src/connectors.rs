@@ -163,12 +163,18 @@ pub async fn list_accessible_connectors_from_mcp_tools_with_options_and_status(
         config.codex_self_exe.clone(),
         config.codex_linux_sandbox_exe.clone(),
     )?;
-    let environment_manager = EnvironmentManager::from_codex_home(
-        config.codex_home.clone(),
-        Some(local_runtime_paths),
-        config.http_client_factory(),
-    )
-    .await?;
+    // Angelo fork: under --ignore-user-config the person's $CODEX_HOME/environments.toml is not read here either,
+    // as the app-server's own environment manager does not read it (EnvironmentManager::from_env).
+    let environment_manager = if codex_config::user_config_ignored() {
+        EnvironmentManager::from_env(Some(local_runtime_paths), config.http_client_factory()).await?
+    } else {
+        EnvironmentManager::from_codex_home(
+            config.codex_home.clone(),
+            Some(local_runtime_paths),
+            config.http_client_factory(),
+        )
+        .await?
+    };
     list_accessible_connectors_from_mcp_tools_with_environment_manager(
         config,
         force_refetch,

@@ -487,9 +487,16 @@ edit any of it. The person's instructions reach Angelo through Angelo's own rule
   (`codex_config::user_config_guard`), and every shared writer checks the mark first: core's `ConfigEditsBuilder`
   (project trust, skill MCP dependencies, plugin-install declines, Windows sandbox mode, MCP "always allow",
   skills config), `plugin_edit`, `marketplace_edit` and the external-agent migration. A new writer calls the
-  same `ensure_user_config_writable`. The requests that exist to change `CODEX_HOME` (external-agent import,
-  marketplace add, remove and upgrade, plugin install, uninstall and reconcile, Windows sandbox setup) are
-  refused before they start. Config write requests answer `ConfigLayerReadonly`.
+  same `ensure_user_config_writable`; a test (`config/tests/user_config_guard.rs`) lists every source file that
+  names `config.toml` and writes a file, and fails for one that neither checks the mark nor is listed with a
+  reason. The guard also refuses edits of a project's `.codex/config.toml`, on purpose: project layers are
+  untrusted under the flag. The requests that exist to change the person's files (external-agent import,
+  marketplace add, remove and upgrade, plugin install, uninstall and reconcile, plugin share checkout, save and
+  delete, `memory/reset`, Windows sandbox setup) are refused before they start, with `invalid_request` (-32600),
+  as is `skills/config/write`. `config/value/write`, `config/batchWrite` and the model-provider writes answer
+  `ConfigLayerReadonly`.
+* `codex exec --ignore-user-config` marks its process the same way, so its in-process app-server reads no
+  `AGENTS.md` and writes nothing into `CODEX_HOME` either.
 * The user layer is never re-read from disk: `Session::reload_user_config_layer` (after an MCP "always allow"
   or a plugin install) does nothing, and a writable cwd implies no project trust, persisted or in memory, as
   `codex exec` refuses `--trust` with the flag.
@@ -498,7 +505,12 @@ Still read from `CODEX_HOME` under the flag, through the kept, empty user layer 
 each of these features off, so none applies to Angelo's runtime): user skills (`$CODEX_HOME/skills`),
 `$CODEX_HOME/rules/*.rules` (the app-server has no `--ignore-rules`), `$CODEX_HOME/hooks.json`, and
 `$CODEX_HOME/agents/*.toml` roles. When plugins are on, the curated plugin sync still reads the plugin ids in
-`config.toml` to refresh the person's plugin cache (`core-plugins/src/loader.rs`). The standalone
+`config.toml` to refresh the person's plugin cache (`core-plugins/src/loader.rs`). `$CODEX_HOME/environments.toml`
+is not read (the app-server's environment manager and the connectors listing both use `from_env`). A project's
+`AGENTS.md` (from the cwd up to the nearest root marker; only the cwd itself when Angelo pins
+`project_root_markers = []`) is still read, as intended for the host's own workspace. Writes that are not
+configuration or instructions still happen under `CODEX_HOME`: sessions, the state database, the bundled
+`skills/.system`, plugin caches and `.tmp`. The standalone
 `codex-app-server` binary does not take the flag; Angelo runs `codex app-server`.
 
 * `codex-rs/cli/tests/app_server.rs`
