@@ -30,7 +30,7 @@ The 0.170 carry (from 0.166) dropped "a turn's provider check reuses an
 unchanged config", which upstream #59503 made unnecessary, and added
 `turn/start.promptCacheTtl` and the code-mode `image()` detail patch.
 
-The fork carries eleven patches and will be retired as soon as upstream Codex
+The fork carries twelve patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -469,6 +469,53 @@ never passed on, so the parser sees none and a string is checked as before.
 
 Upstream has no equivalent.
 
+## The patch: `codex app-server --ignore-user-config`
+
+Angelo runs the bundled Codex on the person's own ChatGPT sign-in, which lives in their `CODEX_HOME`. Everything
+else in that folder is the person's own Codex setup: `config.toml` (notify, otel, memories, base URLs, prompts,
+providers), `.env` and the global `AGENTS.md`. None of it may reach Angelo's turns, and Angelo's runtime must not
+edit any of it. The person's instructions reach Angelo through Angelo's own rules.
+
+* `codex app-server --ignore-user-config` sets the loader's `ignore_user_config`, which `codex exec` already
+  exposes. Every config the app-server loads (startup, each thread, reloads, `config/read`) gets an empty user
+  layer, while `-c` overrides and the sign-in (`auth.json`, or the keyring when
+  `-c cli_auth_credentials_store=keyring` says so) still apply. With a daemon subcommand the flag is refused.
+* The person's `$CODEX_HOME/AGENTS.md` and `AGENTS.override.md` reach no thread (`NoUserInstructionsProvider`).
+* `$CODEX_HOME/.env` is not loaded. It is read before argument parsing, so any argument that is exactly
+  `--ignore-user-config` skips it, for `codex exec` too.
+* Nothing is written into `$CODEX_HOME` config or instructions. The app-server marks the process
+  (`codex_config::user_config_guard`), and every shared writer checks the mark first: core's `ConfigEditsBuilder`
+  (project trust, skill MCP dependencies, plugin-install declines, Windows sandbox mode, MCP "always allow",
+  skills config), `plugin_edit`, `marketplace_edit` and the external-agent migration. A new writer calls the
+  same `ensure_user_config_writable`. The requests that exist to change `CODEX_HOME` (external-agent import,
+  marketplace add, remove and upgrade, plugin install, uninstall and reconcile, Windows sandbox setup) are
+  refused before they start. Config write requests answer `ConfigLayerReadonly`.
+* The user layer is never re-read from disk: `Session::reload_user_config_layer` (after an MCP "always allow"
+  or a plugin install) does nothing, and a writable cwd implies no project trust, persisted or in memory, as
+  `codex exec` refuses `--trust` with the flag.
+
+Still read from `CODEX_HOME` under the flag, through the kept, empty user layer (Angelo's launch settings turn
+each of these features off, so none applies to Angelo's runtime): user skills (`$CODEX_HOME/skills`),
+`$CODEX_HOME/rules/*.rules` (the app-server has no `--ignore-rules`), `$CODEX_HOME/hooks.json`, and
+`$CODEX_HOME/agents/*.toml` roles. When plugins are on, the curated plugin sync still reads the plugin ids in
+`config.toml` to refresh the person's plugin cache (`core-plugins/src/loader.rs`). The standalone
+`codex-app-server` binary does not take the flag; Angelo runs `codex app-server`.
+
+* `codex-rs/cli/tests/app_server.rs`
+  (`ignore_user_config_skips_config_toml_but_keeps_auth_and_overrides`): `config.toml`'s `model` and `notify`
+  apply only without the flag, a `-c` model override applies with it, `account/read` reports the `auth.json`
+  API key either way, and `config/value/write` is refused with `config.toml` unchanged byte for byte.
+* `codex-rs/cli/tests/app_server.rs`
+  (`ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_home`): the same launch with and without
+  the flag. `$CODEX_HOME/AGENTS.md` is among `thread/start`'s instruction sources only without it, a
+  workspace-write `thread/start` writes project trust into `config.toml` only without it, and
+  `skills/config/write` and `marketplace/add` are refused under it.
+* `codex-rs/cli/tests/app_server.rs` (`ignore_user_config_is_refused_for_app_server_subcommands`).
+* `codex-rs/arg0/src/lib.rs` (`ignore_user_config_skips_the_codex_home_dotenv`).
+
+Upstream has the loader setting and the `codex exec` flag, not the app-server flag, the `.env` and `AGENTS.md`
+handling or the write refusal.
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -626,5 +673,7 @@ model without the script calling `image()`, and whether the app-server protocol 
 a notification that reports the images a model request carried, whether
 `DynamicToolCallParams` names the model request that wrote a call (and a
 notification announces each request), and whether
-dynamic tools can be made to run one call at a time again, and whether Codex speaks
-Gemini's native API or Google serves the Responses API.
+dynamic tools can be made to run one call at a time again, whether Codex speaks
+Gemini's native API or Google serves the Responses API, and whether `codex app-server`
+takes `--ignore-user-config` and then reads and writes nothing of the person's
+`CODEX_HOME` but the sign-in.
