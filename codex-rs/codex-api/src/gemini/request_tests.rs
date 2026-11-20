@@ -29,6 +29,7 @@ fn request(input: Vec<ResponseItem>, tools: Value) -> ResponsesApiRequest {
         text: None,
         client_metadata: None,
         access_programs: None,
+        request_country: Default::default(),
     }
 }
 

@@ -197,6 +197,7 @@ fn round_trips_through_the_request_builder() {
         text: None,
         client_metadata: None,
         access_programs: None,
+        request_country: Default::default(),
     };
     let body = build_request(&request).expect("request builds").body;
     assert_eq!(
