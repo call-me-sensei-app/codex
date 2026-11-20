@@ -95,6 +95,19 @@ pub(crate) enum ConfigManagerError {
     },
 }
 
+impl ConfigManager {
+    /// Angelo fork: under `--ignore-user-config` the user config is read-only, as the layer that holds it is empty.
+    pub(crate) fn refuse_ignored_user_config(&self) -> Result<(), ConfigManagerError> {
+        if self.ignores_user_config() {
+            return Err(ConfigManagerError::write(
+                ConfigWriteErrorCode::ConfigLayerReadonly,
+                codex_config::USER_CONFIG_IGNORED_MESSAGE,
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl ConfigManagerError {
     fn write(code: ConfigWriteErrorCode, message: impl Into<String>) -> Self {
         Self::Write {
@@ -271,6 +284,7 @@ impl ConfigManager {
                 merge_strategy: MergeStrategy::Replace,
             })
             .collect();
+        self.refuse_ignored_user_config()?;
         let user_path = self
             .user_config_path()
             .map_err(|err| ConfigManagerError::io("failed to resolve user config path", err))?;
@@ -318,6 +332,7 @@ impl ConfigManager {
         expected_version: Option<String>,
         edits: Vec<(String, JsonValue, MergeStrategy)>,
     ) -> Result<ConfigWriteResponse, ConfigManagerError> {
+        self.refuse_ignored_user_config()?;
         let allowed_path = self
             .user_config_path()
             .map_err(|err| ConfigManagerError::io("failed to resolve user config path", err))?;

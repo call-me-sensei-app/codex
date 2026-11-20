@@ -566,6 +566,11 @@ pub async fn run_main_with_transport_options(
         arg0_paths.codex_linux_sandbox_exe.clone(),
     )?;
     let ignore_user_config = loader_overrides.ignore_user_config;
+    if ignore_user_config {
+        // Angelo fork: every shared writer of $CODEX_HOME config and instructions, the user-layer reload and the
+        // AGENTS.md provider read this process-wide marker (codex_config::user_config_guard).
+        codex_config::mark_user_config_ignored();
+    }
     let config_manager = ConfigManager::new(
         codex_home.to_path_buf(),
         cli_kv_overrides.clone(),

@@ -2591,6 +2591,11 @@ impl Session {
     }
 
     pub(crate) async fn reload_user_config_layer(&self) {
+        // Angelo fork: under --ignore-user-config the user layer stays empty; re-reading its file here would bring
+        // the person's whole config.toml into a running session.
+        if codex_config::user_config_ignored() {
+            return;
+        }
         // Refresh layer-backed runtime state for an existing session, including enabled plugin,
         // skill, hook, and MCP feature state. Other feature gates and legacy notify settings
         // remain session-static.

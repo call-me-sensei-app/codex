@@ -747,9 +747,7 @@ impl CatalogRequestProcessor {
     ) -> Result<SkillsConfigWriteResponse, JSONRPCErrorError> {
         // Angelo fork: skills/config/write edits $CODEX_HOME/config.toml, which --ignore-user-config leaves alone.
         if self.config_manager.ignores_user_config() {
-            return Err(invalid_request(
-                crate::config_manager::IGNORED_USER_CONFIG_WRITE,
-            ));
+            return Err(invalid_request(codex_config::USER_CONFIG_IGNORED_MESSAGE));
         }
         let SkillsConfigWriteParams {
             path,

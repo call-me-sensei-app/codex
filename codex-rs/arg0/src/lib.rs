@@ -274,13 +274,40 @@ const ILLEGAL_ENV_VAR_PREFIX: &str = "CODEX_";
 /// Security: Do not allow `.env` files to create or modify any variables
 /// with names starting with `CODEX_`.
 fn load_dotenv() {
-    if let Ok(codex_home) = find_codex_home()
-        && let dotenv_path = codex_home.join(".env")
-        && dotenv_path.is_file()
-        && let Ok(iter) = dotenvy::from_path_iter(dotenv_path)
+    // Angelo fork: `--ignore-user-config` (codex app-server and codex exec) also skips `$CODEX_HOME/.env`, which would
+    // otherwise override the environment the launching host chose (proxy, TLS, log level, provider keys). The
+    // arguments are not parsed yet here, so any argument that is exactly the flag counts; a prompt that is exactly
+    // that text also skips `.env`, which only ever removes the person's variables.
+    if let Some(dotenv_path) = dotenv_path_to_load(
+        std::env::args_os(),
+        find_codex_home().ok().map(|home| home.join(".env")),
+    ) && let Ok(iter) = dotenvy::from_path_iter(dotenv_path)
     {
         set_filtered(iter);
     }
+}
+
+/// The `.env` file to load: `candidate` when it is a file and the process was not launched with
+/// `--ignore-user-config`.
+fn dotenv_path_to_load<I, P>(args: I, candidate: Option<P>) -> Option<P>
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+    P: AsRef<Path>,
+{
+    if ignores_user_config(args) {
+        return None;
+    }
+    candidate.filter(|path| path.as_ref().is_file())
+}
+
+/// Whether the process was launched with `--ignore-user-config` (before argument parsing).
+fn ignores_user_config<I>(args: I) -> bool
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    args.into_iter()
+        .skip(1)
+        .any(|arg| arg == "--ignore-user-config")
 }
 
 /// Helper to set vars from a dotenvy iterator while filtering out `CODEX_` keys.
@@ -530,6 +557,39 @@ fn try_lock_dir(dir: &Path) -> std::io::Result<Option<File>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ignore_user_config_skips_the_codex_home_dotenv() {
+        let home = tempfile::TempDir::new().expect("temp dir");
+        let dotenv = home.path().join(".env");
+        std::fs::write(&dotenv, "HTTPS_PROXY=http://127.0.0.1:9\n").expect("write .env");
+        let args = |list: &[&str]| -> Vec<std::ffi::OsString> {
+            list.iter().map(std::ffi::OsString::from).collect()
+        };
+        assert_eq!(
+            super::dotenv_path_to_load(args(&["codex", "app-server"]), Some(dotenv.clone())),
+            Some(dotenv.clone())
+        );
+        for launch in [
+            &["codex", "app-server", "--ignore-user-config"][..],
+            &["codex", "exec", "--ignore-user-config", "prompt"][..],
+        ] {
+            assert_eq!(
+                super::dotenv_path_to_load(args(launch), Some(dotenv.clone())),
+                None,
+                "{launch:?}"
+            );
+        }
+        // The program name itself never counts, and a missing file is not loaded.
+        assert_eq!(
+            super::dotenv_path_to_load(args(&["--ignore-user-config"]), Some(dotenv.clone())),
+            Some(dotenv.clone())
+        );
+        assert_eq!(
+            super::dotenv_path_to_load(args(&["codex"]), Some(home.path().join("missing.env"))),
+            None
+        );
+    }
+
     use super::Arg0DispatchPaths;
     use super::Arg0PathEntryGuard;
     use super::LOCK_FILENAME;

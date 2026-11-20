@@ -596,7 +596,8 @@ struct AppServerCommand {
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
 
-    /// Do not load `$CODEX_HOME/config.toml`; auth still uses `CODEX_HOME`.
+    /// Do not load `$CODEX_HOME/config.toml`, `.env` or `AGENTS.md`, and never write them; auth still uses
+    /// `CODEX_HOME` (a keyring sign-in needs `-c cli_auth_credentials_store=keyring`).
     #[arg(long = "ignore-user-config", default_value_t = false)]
     ignore_user_config: bool,
 

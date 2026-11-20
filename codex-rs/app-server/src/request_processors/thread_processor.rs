@@ -1550,10 +1550,14 @@ impl ThreadRequestProcessor {
             }
         };
 
+        // Angelo fork: under --ignore-user-config a writable cwd implies no trust, persisted or in memory (as codex
+        // exec refuses --trust with that flag): the trust would be written into the person's config.toml, and the
+        // project's own .codex layers stay disabled.
         if requested_cwd.is_some()
             && config.active_project.trust_level.is_none()
             && !config.config_layer_stack.is_projectless()
             && effective_permissions_trust_project
+            && !codex_config::user_config_ignored()
         {
             let trust_target = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &config.cwd)
                 .await

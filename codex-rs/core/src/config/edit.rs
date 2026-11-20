@@ -758,6 +758,9 @@ fn apply_blocking_to_resolved_file(
     if edits.is_empty() {
         return Ok(());
     }
+    // Angelo fork: covers every ConfigEditsBuilder writer (project trust, skill MCP dependencies, plugin-install
+    // declines, Windows sandbox mode, MCP "always allow", skills/config/write) under --ignore-user-config.
+    codex_config::ensure_user_config_writable()?;
 
     let write_paths = resolve_symlink_write_paths(resolved_config_file)?;
     let serialized = match write_paths.read_path {

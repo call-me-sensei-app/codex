@@ -369,10 +369,10 @@ async fn ignore_user_config_skips_config_toml_but_keeps_auth_and_overrides() -> 
     use codex_app_server_protocol::ConfigReadParams;
     use codex_app_server_protocol::ConfigReadResponse;
     use codex_app_server_protocol::ConfigValueWriteParams;
-    use codex_app_server_protocol::MergeStrategy;
-    use codex_app_server_protocol::RequestId;
     use codex_app_server_protocol::GetAccountParams;
     use codex_app_server_protocol::GetAccountResponse;
+    use codex_app_server_protocol::MergeStrategy;
+    use codex_app_server_protocol::RequestId;
     use std::time::Duration;
     use tokio::time::timeout;
 
@@ -410,11 +410,8 @@ async fn ignore_user_config_skips_config_toml_but_keeps_auth_and_overrides() -> 
                 cwd: None,
             })
             .await?;
-        let config: ConfigReadResponse = timeout(
-            Duration::from_secs(30),
-            app_server.read_response(config_id),
-        )
-        .await??;
+        let config: ConfigReadResponse =
+            timeout(Duration::from_secs(30), app_server.read_response(config_id)).await??;
         let config = serde_json::to_value(&config.config)?;
         let model = config["model"].as_str();
         if let Some(expected_model) = expected_model {
@@ -477,6 +474,122 @@ fn ignore_user_config_is_refused_for_app_server_subcommands() -> Result<()> {
         .args(["app-server", "--ignore-user-config", "daemon", "bootstrap"])
         .assert()
         .failure()
-        .stderr(contains("`--ignore-user-config` is not supported for `codex app-server daemon bootstrap`"));
+        .stderr(contains(
+            "`--ignore-user-config` is not supported for `codex app-server daemon bootstrap`",
+        ));
+    Ok(())
+}
+
+/// Angelo fork: under `--ignore-user-config` the person's `$CODEX_HOME/AGENTS.md` reaches no thread, a writable cwd
+/// writes no project trust into `config.toml`, and the requests that exist to edit `$CODEX_HOME` (skills config,
+/// marketplaces) are refused. The same launch without the flag shows each fixture is live.
+#[tokio::test]
+async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_home() -> Result<()> {
+    use app_test_support::TestAppServer;
+    use codex_app_server_protocol::RequestId;
+    use codex_app_server_protocol::SandboxMode;
+    use codex_app_server_protocol::ThreadStartParams;
+    use codex_app_server_protocol::ThreadStartResponse;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let program = codex_utils_cargo_bin::cargo_bin("codex")?;
+    for ignore in [false, true] {
+        let codex_home = TempDir::new()?;
+        let user_config = "notify = [\"user-notify-program\"]\n";
+        std::fs::write(codex_home.path().join("config.toml"), user_config)?;
+        std::fs::write(
+            codex_home.path().join("AGENTS.md"),
+            "the person's global instructions",
+        )?;
+        std::fs::write(
+            codex_home.path().join("auth.json"),
+            br#"{"OPENAI_API_KEY":"sk-saved-test-key"}"#,
+        )?;
+        let workspace = TempDir::new()?;
+        std::fs::create_dir(workspace.path().join(".git"))?;
+        // Both launches name the same provider on the command line: no request is sent to it here.
+        let mut args = vec![
+            "-c",
+            "features.plugins=false",
+            "-c",
+            "model=\"mock-model\"",
+            "-c",
+            "model_provider=\"mock_provider\"",
+            "-c",
+            "model_providers.mock_provider.name=\"Mock\"",
+            "-c",
+            "model_providers.mock_provider.base_url=\"http://127.0.0.1:9/v1\"",
+            "-c",
+            "model_providers.mock_provider.wire_api=\"responses\"",
+            "app-server",
+        ];
+        if ignore {
+            args.push("--ignore-user-config");
+        }
+        let mut app_server = TestAppServer::builder()
+            .with_program(&program)
+            .with_codex_home(codex_home.path())
+            .with_plugin_startup_tasks()
+            .without_auto_env()
+            .with_args(&args)
+            .build_initialized_with_timeout(Duration::from_secs(30))
+            .await?;
+
+        let start_id = app_server
+            .send_thread_start_request(ThreadStartParams {
+                cwd: Some(workspace.path().display().to_string()),
+                sandbox: Some(SandboxMode::WorkspaceWrite),
+                ..Default::default()
+            })
+            .await?;
+        let started: ThreadStartResponse =
+            timeout(Duration::from_secs(30), app_server.read_response(start_id)).await??;
+        let global_agents = std::fs::canonicalize(codex_home.path().join("AGENTS.md"))?;
+        let reads_global_agents = started.instruction_sources.iter().any(|source| {
+            std::fs::canonicalize(source.as_str()).is_ok_and(|path| path == global_agents)
+        });
+        assert_eq!(
+            reads_global_agents, !ignore,
+            "ignore={ignore}: {:?}",
+            started.instruction_sources
+        );
+        let config_after = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
+        assert_eq!(
+            config_after == user_config,
+            ignore,
+            "ignore={ignore}: config.toml after thread/start:\n{config_after}"
+        );
+        if !ignore {
+            continue;
+        }
+
+        for (method, params) in [
+            (
+                "skills/config/write",
+                json!({"name": "some-skill", "enabled": false}),
+            ),
+            (
+                "marketplace/add",
+                json!({"source": "https://example.invalid/marketplace.git"}),
+            ),
+        ] {
+            let request_id = app_server.send_raw_request(method, Some(params)).await?;
+            let error = timeout(
+                Duration::from_secs(30),
+                app_server.read_stream_until_error_message(RequestId::Integer(request_id)),
+            )
+            .await??;
+            assert!(
+                error.error.message.contains("--ignore-user-config"),
+                "{method}: {}",
+                error.error.message
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(codex_home.path().join("config.toml"))?,
+            user_config
+        );
+    }
     Ok(())
 }

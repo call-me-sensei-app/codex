@@ -118,7 +118,9 @@ async fn maybe_install_mcp_dependencies(
     missing: HashMap<String, McpServerConfig>,
     elicitation_reviewer: Option<ElicitationReviewerHandle>,
 ) {
-    if missing.is_empty() {
+    // Angelo fork: these dependencies are installed into $CODEX_HOME/config.toml, which --ignore-user-config leaves
+    // alone (the write would be refused anyway; this skips reading the person's file for it).
+    if missing.is_empty() || codex_config::user_config_ignored() {
         return;
     }
 

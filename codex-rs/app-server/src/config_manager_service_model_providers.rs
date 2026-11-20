@@ -94,6 +94,7 @@ impl ConfigManager {
                 format!("Model provider `{provider_id}` is not configured."),
             ));
         }
+        self.refuse_ignored_user_config()?;
         let user_path = self
             .user_config_path()
             .map_err(|err| ConfigManagerError::io("failed to resolve user config path", err))?;

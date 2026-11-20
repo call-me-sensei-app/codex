@@ -92,6 +92,7 @@ use codex_features::Feature;
 use codex_feedback::CodexFeedback;
 use codex_goal_extension::GoalService;
 use codex_home::CodexHomeUserInstructionsProvider;
+use codex_home::NoUserInstructionsProvider;
 use codex_login::AuthManager;
 use codex_models_manager::manager::ModelCatalogSettings;
 use codex_otel::auth_storage::AuthStorageOriginator;
@@ -408,9 +409,15 @@ impl MessageProcessor {
                         turn_start_admission: Some(Arc::clone(&turn_start_admission)),
                     },
                 ),
-                Arc::new(CodexHomeUserInstructionsProvider::new(
-                    config.codex_home.clone(),
-                )),
+                // Angelo fork: under --ignore-user-config no $CODEX_HOME/AGENTS.md reaches a thread.
+                if codex_config::user_config_ignored() {
+                    Arc::new(NoUserInstructionsProvider)
+                        as Arc<dyn codex_extension_api::UserInstructionsProvider>
+                } else {
+                    Arc::new(CodexHomeUserInstructionsProvider::new(
+                        config.codex_home.clone(),
+                    ))
+                },
                 Some(analytics_events_client.clone()),
                 codex_core::passthrough_image_store(),
                 Arc::clone(&thread_store),
@@ -1207,6 +1214,18 @@ impl MessageProcessor {
             connection_id,
             request_id: codex_request.id().clone(),
         };
+        // Angelo fork: under --ignore-user-config, requests whose purpose is to change the person's $CODEX_HOME
+        // (config.toml, AGENTS.md, plugins and marketplaces it lists) are refused before they start, so none half-runs
+        // up to the config write that codex_config::ensure_user_config_writable would refuse.
+        if codex_config::user_config_ignored() && changes_person_codex_home(&codex_request) {
+            self.outgoing
+                .send_error(
+                    request_id.clone(),
+                    invalid_request(codex_config::USER_CONFIG_IGNORED_MESSAGE),
+                )
+                .await;
+            return Ok(());
+        }
         let result: Result<Option<ClientResponsePayload>, JSONRPCErrorError> = match codex_request {
             ClientRequest::Initialize { .. } => {
                 panic!("Initialize should be handled before initialized request dispatch");
@@ -2146,6 +2165,23 @@ impl MessageProcessor {
         }
         Ok(())
     }
+}
+
+/// Angelo fork: requests that exist to change the person's `$CODEX_HOME` (refused under `--ignore-user-config`).
+/// The config and skills write requests refuse in ConfigManager / the catalog processor instead, with their own
+/// ConfigLayerReadonly-style errors.
+fn changes_person_codex_home(request: &ClientRequest) -> bool {
+    matches!(
+        request,
+        ClientRequest::ExternalAgentConfigImport { .. }
+            | ClientRequest::MarketplaceAdd { .. }
+            | ClientRequest::MarketplaceRemove { .. }
+            | ClientRequest::MarketplaceUpgrade { .. }
+            | ClientRequest::PluginInstall { .. }
+            | ClientRequest::PluginUninstall { .. }
+            | ClientRequest::PluginReconcile { .. }
+            | ClientRequest::WindowsSandboxSetupStart { .. }
+    )
 }
 
 #[cfg(test)]
