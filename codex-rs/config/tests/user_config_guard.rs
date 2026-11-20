@@ -14,17 +14,18 @@ use pretty_assertions::assert_eq;
 const PERSON_CONFIG: &str = "model = \"the-person's\"\n\n[marketplaces.theirs]\nsource_type = \"git\"\nsource = \"https://example.invalid/theirs.git\"\n";
 
 fn assert_refused(result: std::io::Result<impl std::fmt::Debug>, home: &Path, what: &str) {
-    let err = result.expect_err(what);
+    let err = match result {
+        Ok(value) => panic!("{what} wrote under the marker: {value:?}"),
+        Err(err) => err,
+    };
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{what}");
     assert!(
         err.to_string().contains("--ignore-user-config"),
         "{what}: {err}"
     );
-    assert_eq!(
-        std::fs::read_to_string(home.join("config.toml")).expect("read config.toml"),
-        PERSON_CONFIG,
-        "{what}"
-    );
+    let config = std::fs::read_to_string(home.join("config.toml"))
+        .unwrap_or_else(|err| panic!("{what}: read config.toml: {err}"));
+    assert_eq!(config, PERSON_CONFIG, "{what}");
 }
 
 #[tokio::test]
