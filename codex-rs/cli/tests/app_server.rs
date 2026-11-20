@@ -360,24 +360,25 @@ async fn print_startup_config_is_independent_of_a_locked_history_database() -> R
     Ok(())
 }
 
-/// Angelo fork: `codex app-server --ignore-user-config` reads no `$CODEX_HOME/config.toml` (as `codex exec` does),
-/// while the sign-in saved in CODEX_HOME and the `-c` overrides still apply.
+/// Angelo fork: `codex app-server --ignore-user-config` reads no `$CODEX_HOME/config.toml` (as `codex exec` does)
+/// and refuses to write it, while the sign-in saved in CODEX_HOME and the `-c` overrides still apply.
 #[tokio::test]
 async fn ignore_user_config_skips_config_toml_but_keeps_auth_and_overrides() -> Result<()> {
     use app_test_support::TestAppServer;
     use codex_app_server_protocol::Account;
     use codex_app_server_protocol::ConfigReadParams;
     use codex_app_server_protocol::ConfigReadResponse;
+    use codex_app_server_protocol::ConfigValueWriteParams;
+    use codex_app_server_protocol::MergeStrategy;
+    use codex_app_server_protocol::RequestId;
     use codex_app_server_protocol::GetAccountParams;
     use codex_app_server_protocol::GetAccountResponse;
     use std::time::Duration;
     use tokio::time::timeout;
 
     let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join("config.toml"),
-        "model = \"from-user-config\"\nnotify = [\"user-notify-program\", \"--from-user-config\"]\n",
-    )?;
+    let user_config = "model = \"from-user-config\"\nnotify = [\"user-notify-program\", \"--from-user-config\"]\n";
+    std::fs::write(codex_home.path().join("config.toml"), user_config)?;
     std::fs::write(
         codex_home.path().join("auth.json"),
         br#"{"OPENAI_API_KEY":"sk-saved-test-key"}"#,
@@ -438,6 +439,33 @@ async fn ignore_user_config_skips_config_toml_but_keeps_auth_and_overrides() -> 
         )
         .await??;
         assert_eq!(account.account, Some(Account::ApiKey {}), "{extra:?}");
+        if expect_user_notify {
+            continue;
+        }
+        // A file this process does not load is never edited by it either.
+        let write_id = app_server
+            .send_config_value_write_request(ConfigValueWriteParams {
+                file_path: None,
+                key_path: "model".to_string(),
+                value: json!("written-by-app-server"),
+                merge_strategy: MergeStrategy::Replace,
+                expected_version: None,
+            })
+            .await?;
+        let error = timeout(
+            Duration::from_secs(30),
+            app_server.read_stream_until_error_message(RequestId::Integer(write_id)),
+        )
+        .await??;
+        assert!(
+            error.error.message.contains("--ignore-user-config"),
+            "{extra:?}: {}",
+            error.error.message
+        );
+        assert_eq!(
+            std::fs::read_to_string(codex_home.path().join("config.toml"))?,
+            user_config
+        );
     }
     Ok(())
 }
