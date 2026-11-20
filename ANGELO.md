@@ -1,21 +1,34 @@
 # Angelo's Codex fork
 
-This branch (`angelo/rust-v0.170.0`) is a minimal fork of
-[openai/codex](https://github.com/openai/codex) at tag `rust-v0.170.0`, the
-latest stable Codex CLI release (2026-11-17, the first whose bundled model
-catalog lists GPT-6.2 Astra and Sol). Angelo, a Blender-based 3D app, bundles a
-build of it and drives `codex app-server` over stdio. Angelo ships on the
-latest stable release: each new one gets a branch `angelo/<tag>` with these
-patches carried over. The previous base, `rust-v0.166.0`, is on
-`angelo/rust-v0.166.0-gemini-wire`.
+This branch (`angelo/rust-v0.171.0`) is a minimal fork of
+[openai/codex](https://github.com/openai/codex) at tag `rust-v0.171.0`, the
+latest stable Codex CLI release (2026-11-19). Angelo, a Blender-based 3D app,
+bundles a build of it and drives `codex app-server` over stdio. Angelo ships on
+the latest stable release: each new one gets a branch `angelo/<tag>` with these
+patches carried over. The previous base, `rust-v0.170.0`, is on
+`angelo/rust-v0.170.0`.
 
-Carried to 0.170 (the 0.166 patches with two adaptations, named in their
-sections): every 0.166 patch but one. **Dropped**, because upstream now covers
-it: "a turn's provider check reuses an unchanged config". Upstream #59503
-keeps a loaded thread on its retained provider and no longer builds the whole
-config on each input, so there is nothing left to reuse. **New**:
-`turn/start.promptCacheTtl`, and the code-mode `image()` detail patch (carried
-from `angelo/image-detail-tolerant`, which never reached a pinned build).
+Carried to 0.171: every 0.170 patch. Upstream covers none of them yet (the
+checks under "Retiring the fork" all still fail on 0.171). 0.171 changes three
+things the patches touch, adapted in "core: carry the fork to rust-v0.171.0":
+
+* Image preparation now carries an `ImagePreparation` context (mode, store,
+  analytics, the history item's metadata) and its mode is a struct (unified
+  budget, decoder, replay), not an enum. The delivery-proof source record sits
+  after upstream's new replay-source record, and code mode's image acceptance
+  takes `ImagePreparationMode::for_model`, so it judges a tool picture with the
+  same mode preparation uses. Upstream's opt-in `safe_image_decoder` (under
+  development, off by default) re-prepares a resumed image from its saved
+  original; the proof still names the history item's bytes as the source.
+* The HTTP transport records each request's exact wire JSON through
+  `stream_request_with_observer`. The Gemini wire gets the same observer, so a
+  rollout trace records the Gemini JSON actually sent.
+* The toolchain moves from Rust 1.95.0 to 1.99.1 (`rust-toolchain.toml`). V8
+  (152.2.0) and `webpki-roots` (1.0.11) are unchanged.
+
+The 0.170 carry (from 0.166) dropped "a turn's provider check reuses an
+unchanged config", which upstream #59503 made unnecessary, and added
+`turn/start.promptCacheTtl` and the code-mode `image()` detail patch.
 
 The fork carries eleven patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
@@ -445,7 +458,7 @@ run, and the pictures were lost (8 of 16 GPT-6.1 Sol one-shot trials in
 Angelo, 2026-10-18). A second argument that is not a string is now ignored, as
 `undefined` and `null` were; a string is still checked against the details.
 The patch is in `codex-rs/code-mode-runtime/src/runtime/callbacks.rs` and runs
-in `codex-code-mode-host`, which Angelo builds from this branch. On 0.170 the
+in `codex-code-mode-host`, which Angelo builds from this branch. Since 0.170 the
 detail is parsed by upstream's `parse_image_detail_value`, which still throws
 for any value other than a string, `null` or `undefined`; the patch filters at
 the call site (`image_callback`): a second argument that is not a string is
@@ -599,7 +612,7 @@ Code mode runs in a separate `codex-code-mode-host` executable, found next to
 `codex`. Angelo builds it from this branch too (`--bin codex-code-mode-host`;
 the `image()` patch runs there), which needs the prebuilt V8 archive that the
 `v8` crate downloads (OpenAI's `rusty-v8-v152.2.0` release assets, pinned in
-`MODULE.bazel`; the same as 0.166's).
+`MODULE.bazel`; the same as 0.166's and 0.170's).
 
 ## Retiring the fork
 
