@@ -35,7 +35,6 @@ use tokio_util::sync::CancellationToken;
 use crate::config::CodeModeConfig;
 use crate::function_tool::FunctionCallError;
 use crate::image_preparation::ImagePreparationMode;
-use crate::image_preparation::unified_image_budget_enabled;
 use crate::original_image_detail::can_request_original_image_detail;
 use crate::original_image_detail::sanitize_original_image_detail as sanitize_image_detail_items;
 use crate::session::session::Session;

@@ -2342,6 +2342,7 @@ async fn root_switch_preserves_idle_root_with_running_subagent() -> Result<()> {
                 namespace: None,
                 tool: "test".into(),
                 arguments: serde_json::Value::Null,
+                model_step: None,
             },
         })),
     )
