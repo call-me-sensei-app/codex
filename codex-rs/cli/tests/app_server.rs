@@ -404,6 +404,8 @@ async fn ignore_user_config_skips_config_toml_but_keeps_auth_and_overrides() -> 
             .with_args(&args)
             .build_initialized_with_timeout(Duration::from_secs(30))
             .await?;
+        // The test harness adds its own settings to config.toml at launch: compare with the file as launched.
+        let launched_config = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
         let config_id = app_server
             .send_config_read_request(ConfigReadParams {
                 include_layers: false,
@@ -461,7 +463,7 @@ async fn ignore_user_config_skips_config_toml_but_keeps_auth_and_overrides() -> 
         );
         assert_eq!(
             std::fs::read_to_string(codex_home.path().join("config.toml"))?,
-            user_config
+            launched_config
         );
     }
     Ok(())
@@ -535,6 +537,12 @@ async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_hom
             .with_args(&args)
             .build_initialized_with_timeout(Duration::from_secs(30))
             .await?;
+        // The test harness adds its own settings to config.toml at launch: compare with the file as launched.
+        let launched_config = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
+        assert!(
+            launched_config.starts_with(user_config),
+            "{launched_config}"
+        );
 
         let start_id = app_server
             .send_thread_start_request(ThreadStartParams {
@@ -555,11 +563,15 @@ async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_hom
             started.instruction_sources
         );
         let config_after = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
-        assert_eq!(
-            config_after == user_config,
-            ignore,
-            "ignore={ignore}: config.toml after thread/start:\n{config_after}"
-        );
+        if ignore {
+            assert_eq!(config_after, launched_config, "ignore={ignore}");
+        } else {
+            // Without the flag a writable cwd records project trust in the person's config.toml.
+            assert!(
+                !launched_config.contains("[projects.") && config_after.contains("[projects."),
+                "ignore={ignore}: config.toml after thread/start:\n{config_after}"
+            );
+        }
         if !ignore {
             continue;
         }
@@ -588,7 +600,7 @@ async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_hom
         }
         assert_eq!(
             std::fs::read_to_string(codex_home.path().join("config.toml"))?,
-            user_config
+            launched_config
         );
     }
     Ok(())
