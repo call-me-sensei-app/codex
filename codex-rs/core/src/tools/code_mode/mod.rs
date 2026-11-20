@@ -368,6 +368,7 @@ impl CodeModeService {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_runtime_response(
     model_info: &codex_protocol::openai_models::ModelInfo,
     response: RuntimeResponse,

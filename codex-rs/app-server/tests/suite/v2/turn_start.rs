@@ -1315,8 +1315,14 @@ async fn turn_start_sends_prompt_cache_ttl_for_that_turn_only() -> Result<()> {
     let ThreadStartResponse { thread, .. } = mcp.start_thread(ThreadStartParams::default()).await?;
 
     for (ttl, expected) in [
-        (Some(PromptCacheTtl::TwelveHours), Some(json!({ "ttl": "12h" }))),
-        (Some(PromptCacheTtl::ThirtyMinutes), Some(json!({ "ttl": "30m" }))),
+        (
+            Some(PromptCacheTtl::TwelveHours),
+            Some(json!({ "ttl": "12h" })),
+        ),
+        (
+            Some(PromptCacheTtl::ThirtyMinutes),
+            Some(json!({ "ttl": "30m" })),
+        ),
         (None, None),
     ] {
         let response_mock = responses::mount_sse_once(&server, body.clone()).await;

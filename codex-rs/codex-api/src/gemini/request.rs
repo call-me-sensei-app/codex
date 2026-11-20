@@ -469,9 +469,10 @@ fn audio_part(audio: &AudioReference) -> Result<Value, ApiError> {
     match audio {
         AudioReference::Inline { audio_url } => media_part(audio_url, "audio"),
         AudioReference::File { .. } => Err(ApiError::InvalidRequest {
-            message: "The Gemini wire sends audio inline only; an uploaded-file audio clip cannot be \
+            message:
+                "The Gemini wire sends audio inline only; an uploaded-file audio clip cannot be \
 sent to Gemini."
-                .to_string(),
+                    .to_string(),
         }),
     }
 }
