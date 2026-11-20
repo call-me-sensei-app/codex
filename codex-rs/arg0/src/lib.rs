@@ -582,7 +582,7 @@ mod tests {
         // The program name itself never counts, and a missing file is not loaded.
         assert_eq!(
             super::dotenv_path_to_load(args(&["--ignore-user-config"]), Some(dotenv.clone())),
-            Some(dotenv.clone())
+            Some(dotenv)
         );
         assert_eq!(
             super::dotenv_path_to_load(args(&["codex"]), Some(home.path().join("missing.env"))),
