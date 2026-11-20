@@ -300,11 +300,7 @@ impl CodeModeService {
             turn_id: turn.sub_id.as_str(),
             history_version: session.history_version().await,
             acceptance: ImageAcceptance {
-                mode: if unified_image_budget_enabled(&turn.config.features, model_info) {
-                    ImagePreparationMode::UnifiedBudget
-                } else {
-                    ImagePreparationMode::DetailBased
-                },
+                mode: ImagePreparationMode::for_model(&turn.config.features, model_info),
                 supports_original_detail: can_request_original_image_detail(model_info),
             },
         };

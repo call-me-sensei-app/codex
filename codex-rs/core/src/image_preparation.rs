@@ -64,6 +64,16 @@ impl ImagePreparationMode {
         }
     }
 
+    /// A mode that differs from the default only in the unified image budget (tests of code
+    /// that judges a mode without preparing an image).
+    #[cfg(test)]
+    pub(crate) fn with_unified_budget(unified_budget: bool) -> Self {
+        Self {
+            unified_budget,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn for_model(features: &ManagedFeatures, model_info: &ModelInfo) -> Self {
         Self {
             unified_budget: unified_image_budget_enabled(features, model_info),

@@ -51,15 +51,17 @@ fn as_script_string(images: &[&str]) -> String {
 }
 
 /// A model whose image preparation keeps every inline data URL at any detail.
-const ACCEPTS_ALL: ImageAcceptance = ImageAcceptance {
-    mode: ImagePreparationMode::UnifiedBudget,
-    supports_original_detail: true,
-};
+fn accepts_all() -> ImageAcceptance {
+    ImageAcceptance {
+        mode: ImagePreparationMode::with_unified_budget(true),
+        supports_original_detail: true,
+    }
+}
 
 /// A model that refuses detail `low` and may or may not take detail `original`.
 fn detail_based(supports_original_detail: bool) -> ImageAcceptance {
     ImageAcceptance {
-        mode: ImagePreparationMode::DetailBased,
+        mode: ImagePreparationMode::with_unified_budget(false),
         supports_original_detail,
     }
 }
@@ -70,7 +72,7 @@ fn respond(
     turn_id: &str,
     items: Vec<FunctionCallOutputContentItem>,
 ) -> Vec<FunctionCallOutputContentItem> {
-    respond_with(store, cell_id, turn_id, 0, ACCEPTS_ALL, items)
+    respond_with(store, cell_id, turn_id, 0, accepts_all(), items)
 }
 
 fn respond_with(
@@ -333,13 +335,13 @@ fn a_history_rewrite_lets_a_delivered_image_reach_the_model_again() {
     let relook = vec![text(&format!("look again: {RED}")), image(RED, None)];
     // Same history: a repeat.
     assert_eq!(
-        respond_with(&store, "2", "turn", 0, ACCEPTS_ALL, relook.clone()),
+        respond_with(&store, "2", "turn", 0, accepts_all(), relook.clone()),
         vec![text("look again: [image delivered]")]
     );
     // Compaction or rollback rewrote history, which may no longer hold the picture: the script's
     // image() reaches the model and its text keeps the data URL.
     assert_eq!(
-        respond_with(&store, "3", "turn", 1, ACCEPTS_ALL, relook.clone()),
+        respond_with(&store, "3", "turn", 1, accepts_all(), relook.clone()),
         relook
     );
 }
@@ -351,7 +353,7 @@ fn a_kept_image_is_appended_again_after_a_history_rewrite() {
     respond(&store, "1", "turn", Vec::new());
     store.capture(&cell("1"), tool_result(&[RED]));
     assert_eq!(
-        respond_with(&store, "1", "turn", 1, ACCEPTS_ALL, Vec::new()),
+        respond_with(&store, "1", "turn", 1, accepts_all(), Vec::new()),
         vec![image(RED, Some(DEFAULT_IMAGE_DETAIL))]
     );
 }

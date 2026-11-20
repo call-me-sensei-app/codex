@@ -2144,14 +2144,6 @@ impl ResponsesHttpExecutor<'_> {
                 }
                 request.input = input;
             }
-            let on_encoded = |wire: &bytes::Bytes| {
-                inference_trace_attempt.record_started(
-                    wire.clone(),
-                    Arc::clone(prompt),
-                    history_ids,
-                    || Ok(None),
-                );
-            };
             let stream_result = match self.client.state.provider.info().wire_api {
                 WireApi::Responses => {
                     ApiResponsesClient::new(
@@ -2160,10 +2152,18 @@ impl ResponsesHttpExecutor<'_> {
                         client_setup.api_auth,
                     )
                     .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
-                    .stream_request_with_observer(request, options, on_encoded)
+                    .stream_request_with_observer(request, options, |wire| {
+                        inference_trace_attempt.record_started(
+                            wire.clone(),
+                            Arc::clone(prompt),
+                            history_ids,
+                            || Ok(None),
+                        );
+                    })
                     .await
                 }
-                // Angelo fork: the same request, sent through Google's native Gemini API.
+                // Angelo fork: the same request, sent through Google's native Gemini API. The trace
+                // records the Gemini JSON actually sent, as it records the Responses JSON above.
                 WireApi::Gemini => {
                     codex_api::GeminiClient::new(
                         transport,
@@ -2171,7 +2171,14 @@ impl ResponsesHttpExecutor<'_> {
                         client_setup.api_auth,
                     )
                     .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
-                    .stream_request_with_observer(request, options, on_encoded)
+                    .stream_request_with_observer(request, options, |wire| {
+                        inference_trace_attempt.record_started(
+                            wire.clone(),
+                            Arc::clone(prompt),
+                            history_ids,
+                            || Ok(None),
+                        );
+                    })
                     .await
                 }
             };
