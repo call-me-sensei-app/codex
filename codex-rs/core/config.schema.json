@@ -8062,6 +8062,14 @@
       ],
       "description": "Cloud-owned feature settings."
     },
+    "code_mode": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CodeModeToml"
+        }
+      ],
+      "description": "Code Mode session settings."
+    },
     "code_mode_forward_dynamic_tool_images": {
       "description": "Dynamic tools whose images always reach the model in code mode. A script gets a tool's result as text and forwards its pictures with `image()`; the pictures a listed tool returns are also added to the cell's output when the script did not forward them, once per turn.",
       "items": {
@@ -8075,14 +8083,6 @@
         "type": "string"
       },
       "type": "array"
-    },
-    "code_mode": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/CodeModeToml"
-        }
-      ],
-      "description": "Code Mode session settings."
     },
     "compact_prompt": {
       "description": "Compact prompt used for history compaction.",
