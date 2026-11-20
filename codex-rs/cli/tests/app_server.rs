@@ -642,10 +642,13 @@ async fn ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_hom
                 app_server.read_stream_until_error_message(RequestId::Integer(request_id)),
             )
             .await??;
-            assert!(
-                error.error.message.contains("--ignore-user-config"),
-                "{method}: {}",
-                error.error.message
+            // Refused before it starts: exactly the guard's message as an invalid request (-32600). A request that
+            // got past the refusal and failed at a writer's own guard would answer -32603 with a prefixed message,
+            // after any side effect it had before that write (plugin/uninstall deletes the plugin first).
+            assert_eq!(
+                (error.error.code, error.error.message.as_str()),
+                (-32600, codex_config::USER_CONFIG_IGNORED_MESSAGE),
+                "{method}"
             );
         }
         assert_eq!(

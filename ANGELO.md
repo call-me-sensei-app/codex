@@ -488,15 +488,16 @@ edit any of it. The person's instructions reach Angelo through Angelo's own rule
   (project trust, skill MCP dependencies, plugin-install declines, Windows sandbox mode, MCP "always allow",
   skills config), `plugin_edit`, `marketplace_edit` and the external-agent migration. A new writer calls the
   same `ensure_user_config_writable`; a test (`config/tests/user_config_guard.rs`) lists every source file that
-  names `config.toml` and writes a file, and fails for one that neither checks the mark nor is listed with a
-  reason. The guard also refuses edits of a project's `.codex/config.toml`, on purpose: project layers are
+  refers to the user's `config.toml` and writes a file, and fails for one that neither checks the mark in the file
+  nor is listed with a reason (per file, so it catches a new writer file, not a new write inside a guarded one). The guard also refuses edits of a project's `.codex/config.toml`, on purpose: project layers are
   untrusted under the flag. The requests that exist to change the person's files (external-agent import,
   marketplace add, remove and upgrade, plugin install, uninstall and reconcile, plugin share checkout, save and
   delete, `memory/reset`, Windows sandbox setup) are refused before they start, with `invalid_request` (-32600),
   as is `skills/config/write`. `config/value/write`, `config/batchWrite` and the model-provider writes answer
   `ConfigLayerReadonly`.
 * `codex exec --ignore-user-config` marks its process the same way, so its in-process app-server reads no
-  `AGENTS.md` and writes nothing into `CODEX_HOME` either.
+  `AGENTS.md` and writes no configuration or instructions into `CODEX_HOME` either (sessions and the state
+  database are still written, as below).
 * The user layer is never re-read from disk: `Session::reload_user_config_layer` (after an MCP "always allow"
   or a plugin install) does nothing, and a writable cwd implies no project trust, persisted or in memory, as
   `codex exec` refuses `--trust` with the flag.
@@ -519,9 +520,17 @@ configuration or instructions still happen under `CODEX_HOME`: sessions, the sta
   API key either way, and `config/value/write` is refused with `config.toml` unchanged byte for byte.
 * `codex-rs/cli/tests/app_server.rs`
   (`ignore_user_config_reads_no_agents_md_and_writes_nothing_into_codex_home`): the same launch with and without
-  the flag. `$CODEX_HOME/AGENTS.md` is among `thread/start`'s instruction sources only without it, a
-  workspace-write `thread/start` writes project trust into `config.toml` only without it, and
-  `skills/config/write` and `marketplace/add` are refused under it.
+  the flag. `$CODEX_HOME/AGENTS.md` is among `thread/start`'s instruction sources only without it; a
+  workspace-write `thread/start` writes project trust into `config.toml` and applies the workspace's
+  `.codex/config.toml` model only without it (no trust, persisted or in memory, with it); and under it each of the
+  13 refused requests answers exactly the guard's message as an invalid request (-32600), so one that got past the
+  up-front refusal (a writer's own guard answers -32603) fails the test. `config/value/write` answers
+  `configLayerReadonly`.
+* `codex-rs/config/tests/user_config_guard.rs` and `codex-rs/core/tests/user_config_guard.rs`: test binaries of
+  their own (the mark is process-wide) that mark the process and drive `plugin_edit`, `marketplace_edit` and the
+  project trust write (`ConfigEditsBuilder`): each is refused and leaves `config.toml` unchanged. The first also
+  holds the source scan above. The external-agent migration's guard has no direct test (its service needs a full
+  sign-in manager); the refused `externalAgentConfig/import` covers it end to end.
 * `codex-rs/cli/tests/app_server.rs` (`ignore_user_config_is_refused_for_app_server_subcommands`).
 * `codex-rs/arg0/src/lib.rs` (`ignore_user_config_skips_the_codex_home_dotenv`).
 
