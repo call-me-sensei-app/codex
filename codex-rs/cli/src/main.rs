@@ -596,6 +596,10 @@ struct AppServerCommand {
     #[arg(long = "strict-config", default_value_t = false)]
     strict_config: bool,
 
+    /// Do not load `$CODEX_HOME/config.toml`; auth still uses `CODEX_HOME`.
+    #[arg(long = "ignore-user-config", default_value_t = false)]
+    ignore_user_config: bool,
+
     /// Transport endpoint URL. Supported values: `stdio://` (default),
     /// `unix://`, `unix://PATH`, `ws://IP:PORT`, `off`.
     #[arg(
@@ -1293,6 +1297,7 @@ async fn dispatch_cli(
                 subcommand,
                 code_mode_host,
                 strict_config: app_server_strict_config,
+                ignore_user_config,
                 listen,
                 stdio,
                 remote_control,
@@ -1303,6 +1308,18 @@ async fn dispatch_cli(
             } = app_server_cli;
             let strict_config = app_server_strict_config || root_strict_config;
             reject_strict_config_for_app_server_subcommand(strict_config, subcommand.as_ref())?;
+            if ignore_user_config && subcommand.is_some() {
+                anyhow::bail!(
+                    "`--ignore-user-config` is not supported for `codex {}`",
+                    app_server_subcommand_name(subcommand.as_ref())
+                );
+            }
+            // Angelo fork: `--ignore-user-config` reads no `$CODEX_HOME/config.toml` (as on `codex exec`); auth,
+            // sessions and the `-c` overrides still use CODEX_HOME and the command line.
+            let app_server_loader_overrides = LoaderOverrides {
+                ignore_user_config,
+                ..Default::default()
+            };
             reject_remote_mode_for_app_server_subcommand(
                 root_remote.as_deref(),
                 root_remote_auth_token_env.as_deref(),
@@ -1316,7 +1333,7 @@ async fn dispatch_cli(
                 codex_app_server::print_startup_config(
                     arg0_paths,
                     root_config_overrides,
-                    LoaderOverrides::default(),
+                    app_server_loader_overrides,
                     strict_config,
                     startup_config,
                 )
@@ -1361,7 +1378,7 @@ async fn dispatch_cli(
                     let exit = codex_app_server::run_main_with_transport_options(
                         arg0_paths.clone(),
                         root_config_overrides,
-                        LoaderOverrides::default(),
+                        app_server_loader_overrides,
                         strict_config,
                         analytics_default_enabled,
                         transport,
