@@ -14,6 +14,8 @@ use http::HeaderMap;
 use http::Method;
 use serde_json::Value;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use tracing::instrument;
 
 pub(crate) struct EndpointSession<T: HttpTransport> {
@@ -95,6 +97,20 @@ impl<T: HttpTransport> EndpointSession<T> {
             req
         };
 
+        // Angelo fork: one send attempt's wait for its response to start (its headers) gets the same
+        // limit as a stream that goes quiet, so a provider that sends its headers only with its first
+        // output (Gemini) can no longer leave a request that never answers waiting with no limit. The
+        // limit is per attempt, inside the request retry loop: backoff and Retry-After sleeps between
+        // attempts never count, and an attempt that fails sooner (a refused or failed connection, a
+        // 5xx) keeps its own error and retry rules. A timed-out attempt is not retried here: it ends as
+        // ApiError::Stream, the retryable kind an idle stream returns, so the turn's own retry re-sends
+        // it with its wait announced (retryDelayMs) and its budget (stream_max_retries). It reaches the
+        // request telemetry as a failed attempt with that message. Every HTTP streaming request passes
+        // here (Responses over HTTP, Gemini); Responses over WebSockets is bounded on its own (its
+        // handshake by websocket_connect_timeout, each frame, the first after a request included, by
+        // the idle limit).
+        let idle_timeout = self.provider.stream_idle_timeout;
+        let no_response = AtomicBool::new(false);
         let response = run_with_request_telemetry(
             self.provider.retry.to_policy(),
             self.request_telemetry.clone(),
@@ -102,71 +118,33 @@ impl<T: HttpTransport> EndpointSession<T> {
             |req| {
                 let auth = self.auth.clone();
                 let transport = &self.transport;
+                let no_response = &no_response;
                 async move {
                     let req = auth.apply_auth(req).await.map_err(TransportError::from)?;
-                    transport.execute(req).await
+                    match tokio::time::timeout(idle_timeout, transport.stream(req)).await {
+                        Ok(result) => result,
+                        Err(_) => {
+                            no_response.store(true, Ordering::Relaxed);
+                            // Build is never retried by the request loop (RetryOn::should_retry).
+                            Err(TransportError::Build(format!(
+                                "no response within {} s",
+                                idle_timeout.as_secs()
+                            )))
+                        }
+                    }
                 }
             },
         )
-        .await?;
-
-        Ok(response)
-    }
-
-    #[instrument(
-        name = "endpoint_session.stream_encoded_json_with",
-        level = "info",
-        skip_all,
-        fields(http.method = %method, api.path = path)
-    )]
-    pub(crate) async fn stream_encoded_json_with<C>(
-        &self,
-        method: Method,
-        path: &str,
-        extra_headers: HeaderMap,
-        body: Option<EncodedJsonBody>,
-        configure: C,
-    ) -> Result<StreamResponse, ApiError>
-    where
-        C: Fn(&mut Request),
-    {
-        let body = body.map(RequestBody::EncodedJson);
-        let mut request = self.make_request(&method, path, &extra_headers, body.as_ref());
-        configure(&mut request);
-        let request = request.into_prepared().map_err(TransportError::Build)?;
-        let make_request = || request.clone();
-
-        let response = run_with_request_telemetry(
-            self.provider.retry.to_policy(),
-            self.request_telemetry.clone(),
-            make_request,
-            |req| {
-                let auth = self.auth.clone();
-                let transport = &self.transport;
-                async move {
-                    let req = auth.apply_auth(req).await.map_err(TransportError::from)?;
-                    transport.stream(req).await
-                }
-            },
-        );
-        // Angelo fork: the wait for a streaming response to start (its headers) gets the same limit as
-        // a stream that goes quiet, and the same retryable error kind, so the turn's retry budget,
-        // its announced wait and the client's countdown all apply. A provider that sends its headers
-        // only with its first output (Gemini) otherwise left a request that never answered waiting
-        // with no limit. Every HTTP streaming request passes here (Responses over HTTP, Gemini);
-        // Responses over WebSockets is bounded on its own (its handshake by
-        // websocket_connect_timeout, each frame, the first after a request included, by the idle
-        // limit).
-        let idle_timeout = self.provider.stream_idle_timeout;
-        let stream = match tokio::time::timeout(idle_timeout, response).await {
-            Ok(stream) => stream?,
-            Err(_) => {
+        .await;
+        let stream = match response {
+            Err(_) if no_response.load(Ordering::Relaxed) => {
                 return Err(ApiError::Stream(format!(
                     "no response from {} within {} s (the response never started)",
                     self.provider.name,
                     idle_timeout.as_secs()
                 )));
             }
+            other => other?,
         };
 
         Ok(stream)
