@@ -136,7 +136,7 @@ impl<T: HttpTransport> EndpointSession<T> {
         let request = request.into_prepared().map_err(TransportError::Build)?;
         let make_request = || request.clone();
 
-        let stream = run_with_request_telemetry(
+        let response = run_with_request_telemetry(
             self.provider.retry.to_policy(),
             self.request_telemetry.clone(),
             make_request,
@@ -148,8 +148,26 @@ impl<T: HttpTransport> EndpointSession<T> {
                     transport.stream(req).await
                 }
             },
-        )
-        .await?;
+        );
+        // Angelo fork: the wait for a streaming response to start (its headers) gets the same limit as
+        // a stream that goes quiet, and the same retryable error kind, so the turn's retry budget,
+        // its announced wait and the client's countdown all apply. A provider that sends its headers
+        // only with its first output (Gemini) otherwise left a request that never answered waiting
+        // with no limit. Every HTTP streaming request passes here (Responses over HTTP, Gemini);
+        // Responses over WebSockets is bounded on its own (its handshake by
+        // websocket_connect_timeout, each frame, the first after a request included, by the idle
+        // limit).
+        let idle_timeout = self.provider.stream_idle_timeout;
+        let stream = match tokio::time::timeout(idle_timeout, response).await {
+            Ok(stream) => stream?,
+            Err(_) => {
+                return Err(ApiError::Stream(format!(
+                    "no response from {} within {} s (the response never started)",
+                    self.provider.name,
+                    idle_timeout.as_secs()
+                )));
+            }
+        };
 
         Ok(stream)
     }
