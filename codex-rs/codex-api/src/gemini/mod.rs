@@ -105,26 +105,35 @@ impl<T: HttpTransport> GeminiClient<T> {
             Compression::None => RequestCompression::None,
             Compression::Zstd => RequestCompression::Zstd,
         };
-        let stream_response = self
-            .session
-            .stream_encoded_json_with(
-                Method::POST,
-                &request::stream_path(&request.model),
-                HeaderMap::new(),
-                Some(body),
-                |req| {
-                    req.headers.insert(
-                        http::header::ACCEPT,
-                        HeaderValue::from_static("text/event-stream"),
-                    );
-                    req.compression = request_compression;
-                },
-            )
-            .await
-            .map_err(error::map_http_error)?;
+        let idle_timeout = self.session.provider().stream_idle_timeout;
+        let path = request::stream_path(&request.model);
+        let response = self.session.stream_encoded_json_with(
+            Method::POST,
+            &path,
+            HeaderMap::new(),
+            Some(body),
+            |req| {
+                req.headers.insert(
+                    http::header::ACCEPT,
+                    HeaderValue::from_static("text/event-stream"),
+                );
+                req.compression = request_compression;
+            },
+        );
+        // Angelo fork: Gemini sends its response headers with its first output, so a response that
+        // never starts would wait with no limit. That wait gets the stream's idle limit and the same
+        // retryable error kind as a stream that goes quiet.
+        let stream_response = match tokio::time::timeout(idle_timeout, response).await {
+            Ok(result) => result.map_err(error::map_http_error)?,
+            Err(_) => {
+                return Err(ApiError::Stream(format!(
+                    "no response from Gemini within {} s (its response never started)",
+                    idle_timeout.as_secs()
+                )));
+            }
+        };
 
         let (tx_event, rx_event) = mpsc::channel::<Result<ResponseEvent, ApiError>>(1600);
-        let idle_timeout = self.session.provider().stream_idle_timeout;
         let telemetry = self.sse_telemetry.clone();
         let state = stream::GeminiStreamState::new(gemini.tools);
         tokio::spawn(stream::process_sse(
