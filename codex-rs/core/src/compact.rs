@@ -384,7 +384,10 @@ async fn run_compact_task_inner_impl(
                     turn_context.as_ref(),
                     format!("Reconnecting... {retries}/{max_retries}"),
                     e,
-                    Some(retry_at.saturating_duration_since(now)),
+                    Some((
+                        retry_at.saturating_duration_since(now),
+                        crate::responses_retry::wait_kind(retry_after.is_some()),
+                    )),
                 )
                 .await;
                 tokio::time::sleep_until(retry_at).await;

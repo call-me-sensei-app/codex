@@ -5711,14 +5711,24 @@ fn error_notification_carries_a_retry_delay_only_when_known() {
         thread_id: "thread-1".to_string(),
         turn_id: "turn-1".to_string(),
         retry_delay_ms: Some(576_000),
+        retry_wait_kind: Some(RetryWaitKind::ServerAdvised),
     };
     let json = serde_json::to_value(&with_wait).expect("serialize");
     assert_eq!(json["retryDelayMs"], serde_json::json!(576_000));
+    assert_eq!(json["retryWaitKind"], serde_json::json!("serverAdvised"));
     assert_eq!(serde_json::from_value::<ErrorNotification>(json).expect("round trip"), with_wait);
 
-    let without = ErrorNotification { retry_delay_ms: None, ..with_wait };
+    let without = ErrorNotification { retry_delay_ms: None, retry_wait_kind: None, ..with_wait };
     let json = serde_json::to_value(&without).expect("serialize");
     assert!(json.get("retryDelayMs").is_none(), "{json}");
+    assert!(json.get("retryWaitKind").is_none(), "{json}");
+    for (core, wire) in [
+        (codex_protocol::protocol::RetryWaitKind::ServerAdvised, "serverAdvised"),
+        (codex_protocol::protocol::RetryWaitKind::Backoff, "backoff"),
+        (codex_protocol::protocol::RetryWaitKind::Network, "network"),
+    ] {
+        assert_eq!(serde_json::to_value(RetryWaitKind::from(core)).expect("kind"), serde_json::json!(wire));
+    }
     let older = serde_json::json!({"error": json["error"], "willRetry": true, "threadId": "thread-1", "turnId": "turn-1"});
     assert_eq!(serde_json::from_value::<ErrorNotification>(older).expect("an older payload"), without);
 }

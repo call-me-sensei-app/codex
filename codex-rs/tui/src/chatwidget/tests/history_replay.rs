@@ -1259,6 +1259,7 @@ async fn replayed_retryable_app_server_error_keeps_turn_running() {
             thread_id: "thread-1".to_string(),
             turn_id: "turn-1".to_string(),
             retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
         Some(ReplayKind::ThreadSnapshot),
     );

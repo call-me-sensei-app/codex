@@ -571,6 +571,7 @@ pub(super) fn handle_error(
                 .clone()
                 .unwrap_or_else(|| "turn-1".to_string()),
             retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
         /*replay_kind*/ None,
     );
@@ -606,6 +607,7 @@ pub(super) fn handle_stream_error_with_replay(
                 .clone()
                 .unwrap_or_else(|| "turn-1".to_string()),
             retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
         replay_kind,
     );

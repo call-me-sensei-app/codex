@@ -38,6 +38,7 @@ fn error_notification(
         error,
         will_retry: false,
         retry_delay_ms: None,
+        retry_wait_kind: None,
     })
 }
 

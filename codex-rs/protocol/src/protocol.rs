@@ -4199,10 +4199,26 @@ pub struct StreamErrorEvent {
     #[serde(default)]
     pub additional_details: Option<String>,
     /// Angelo fork: how long Codex waits before it sends the request again, in milliseconds, when
-    /// this notice announces a scheduled retry (the server's advice or Codex's own backoff).
+    /// this notice announces a scheduled retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub retry_delay_ms: Option<u64>,
+    /// Angelo fork: what that wait is for (with `retry_delay_ms`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_wait_kind: Option<RetryWaitKind>,
+}
+
+/// Angelo fork: what a scheduled retry's wait is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryWaitKind {
+    /// The server said how long to wait (`Retry-After`).
+    ServerAdvised,
+    /// Codex's own backoff after a failed or silent request.
+    Backoff,
+    /// The network is unreachable; Codex waits to reconnect.
+    Network,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]

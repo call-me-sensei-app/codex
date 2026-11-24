@@ -968,6 +968,7 @@ fn cloud_error(id: &str, message: &str) -> protocol::ErrorNotification {
             misalignment: None,
         },
         retry_delay_ms: None,
+        retry_wait_kind: None,
     }
 }
 

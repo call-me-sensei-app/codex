@@ -124,6 +124,13 @@ fn a_long_local_first_websocket_retry_is_reported() {
 }
 
 #[test]
+fn a_wait_names_its_kind() {
+    use codex_protocol::protocol::RetryWaitKind;
+    assert_eq!(super::wait_kind(true), RetryWaitKind::ServerAdvised);
+    assert_eq!(super::wait_kind(false), RetryWaitKind::Backoff);
+}
+
+#[test]
 fn every_retry_upstream_already_reported_stays_reported() {
     assert!(super::report_retry(2, RELEASE, WEBSOCKET, false, Duration::ZERO));
     assert!(super::report_retry(1, RELEASE, !WEBSOCKET, false, Duration::ZERO));
@@ -155,10 +162,17 @@ async fn a_server_advised_retry_notice_carries_its_wait() {
     let mut announced = None;
     while let Ok(event) = rx.try_recv() {
         if let codex_protocol::protocol::EventMsg::StreamError(notice) = event.msg {
-            announced = notice.retry_delay_ms;
+            announced = Some((notice.retry_delay_ms, notice.retry_wait_kind));
         }
     }
-    assert_eq!(announced, Some(576_000), "the notice names the wait before it starts");
+    assert_eq!(
+        announced,
+        Some((
+            Some(576_000),
+            Some(codex_protocol::protocol::RetryWaitKind::ServerAdvised)
+        )),
+        "the notice names the wait and its kind before it starts"
+    );
 
     tokio::time::advance(Duration::from_secs(576)).await;
     retry.await.expect("retry should be allowed");
@@ -172,6 +186,7 @@ fn a_notice_without_a_wait_serializes_as_before() {
         codex_error_info: None,
         additional_details: None,
         retry_delay_ms: None,
+        retry_wait_kind: None,
     };
     let json = serde_json::to_value(&notice).expect("serialize");
     assert!(json.get("retry_delay_ms").is_none(), "{json}");

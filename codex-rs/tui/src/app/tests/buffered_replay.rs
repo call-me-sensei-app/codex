@@ -833,6 +833,7 @@ async fn misalignment_buffered_replay_preserves_input_after_continuation() {
             error,
             will_retry: false,
             retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
         ServerNotification::TurnCompleted(TurnCompletedNotification {
             thread_id: thread_id.to_string(),
@@ -899,6 +900,7 @@ async fn misalignment_replay_blocks_when_turn_start_was_evicted() {
                 error: error.clone(),
                 will_retry: false,
                 retry_delay_ms: None,
+                retry_wait_kind: None,
             }),
         ),
         (
@@ -920,6 +922,7 @@ async fn misalignment_replay_blocks_when_turn_start_was_evicted() {
                 },
                 will_retry: false,
                 retry_delay_ms: None,
+                retry_wait_kind: None,
             }),
         ),
     ] {

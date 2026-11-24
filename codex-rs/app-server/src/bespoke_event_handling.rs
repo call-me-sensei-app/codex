@@ -1142,6 +1142,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                     thread_id: conversation_id.to_string(),
                     turn_id: event_turn_id.clone(),
                     retry_delay_ms: ev.retry_delay_ms,
+                    retry_wait_kind: ev.retry_wait_kind.map(Into::into),
                 }))
                 .await;
         }
@@ -1731,6 +1732,7 @@ async fn handle_error_notification(
             thread_id: conversation_id.to_string(),
             turn_id: event_turn_id.to_string(),
             retry_delay_ms: None,
+            retry_wait_kind: None,
         }))
         .await;
 }

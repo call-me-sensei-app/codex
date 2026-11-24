@@ -103,6 +103,7 @@ fn deliver_usage_limit_error(app: &mut App) {
             thread_id: "thread-1".to_string(),
             turn_id: "turn-1".to_string(),
             retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
         /*replay_kind*/ None,
     );

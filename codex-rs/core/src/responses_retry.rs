@@ -16,6 +16,7 @@ use codex_http_client::RetryAfter;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::RetryWaitKind;
 use codex_protocol::protocol::WarningEvent;
 use tokio::time::Instant;
 use tracing::warn;
@@ -126,7 +127,7 @@ pub(crate) async fn handle_response_stream_error(
             turn_context,
             "Reconnecting... waiting for network",
             err,
-            Some(retry_delay),
+            Some((retry_delay, RetryWaitKind::Network)),
         )
         .await;
         retry_state.connection_retries = retry_state.connection_retries.saturating_add(1);
@@ -148,13 +149,15 @@ pub(crate) async fn handle_response_stream_error(
         let fallback_warning = format!("Falling back from WebSockets to HTTPS transport. {err:#}");
         // Changing transport must not bypass the server's retry deadline.
         if let Some(retry_after) = retry_after {
-            // Angelo fork: a server-advised wait is reported before it is waited out.
+            // Angelo fork: a server-advised wait is reported before it is waited out: this branch
+            // now sends a StreamError notice (willRetry, with the wait) when Retry-After is
+            // present, where upstream only sent the fallback warning after the wait.
             let wait = retry_after.deadline().saturating_duration_since(Instant::now());
             sess.notify_stream_error(
                 turn_context,
                 "Reconnecting... falling back to HTTPS",
                 err,
-                Some(wait),
+                Some((wait, RetryWaitKind::ServerAdvised)),
             )
             .await;
             tokio::time::sleep_until(retry_after.deadline()).await;
@@ -179,8 +182,10 @@ pub(crate) async fn handle_response_stream_error(
         retry_state.retries = retry_count;
         log_retry(request, turn_context, &err, retry_count, max_retries, delay);
 
-        // Use one clock sample so local backoff telemetry retains the selected delay. The deadline
-        // is fixed before the notice, so reporting never lengthens the wait.
+        // Use one clock sample so local backoff telemetry retains the selected delay. Angelo fork:
+        // the deadline is fixed before the notice is sent, so reporting never lengthens the wait;
+        // a local backoff now also counts the time spent sending the notice (upstream started it
+        // after), so it can end a few milliseconds sooner.
         let now = Instant::now();
         let retry_at = retry_after.map(RetryAfter::deadline).unwrap_or(now + delay);
         let delay = retry_at.saturating_duration_since(now);
@@ -197,7 +202,7 @@ pub(crate) async fn handle_response_stream_error(
                 turn_context,
                 format!("Reconnecting... {retry_count}/{max_retries}"),
                 err,
-                Some(delay),
+                Some((delay, wait_kind(retry_after.is_some()))),
             )
             .await;
         }
@@ -213,6 +218,15 @@ pub(crate) async fn handle_response_stream_error(
             retry_at: retry_after.map(RetryAfter::deadline),
         });
     Err(err)
+}
+
+/// What a scheduled retry waits for: the server's advice, or Codex's own backoff.
+pub(crate) fn wait_kind(server_advised: bool) -> RetryWaitKind {
+    if server_advised {
+        RetryWaitKind::ServerAdvised
+    } else {
+        RetryWaitKind::Backoff
+    }
 }
 
 /// Whether a scheduled retry is reported to the client (`notify_stream_error`).

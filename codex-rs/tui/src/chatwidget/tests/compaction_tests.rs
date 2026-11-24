@@ -217,6 +217,7 @@ async fn compaction_retry_status_returns_to_compacting() {
                 misalignment: None,
             },
             retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
         /*replay_kind*/ None,
     );

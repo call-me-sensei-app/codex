@@ -6052,13 +6052,14 @@ impl Session {
         self.ensure_rollout_materialized(persist_context).await;
     }
 
-    /// `retry_delay`: the wait before the request is sent again, when this notice announces one.
+    /// `retry`: the wait before the request is sent again and what it is for, when this notice
+    /// announces a scheduled retry (Angelo fork).
     pub(crate) async fn notify_stream_error(
         &self,
         turn_context: &TurnContext,
         message: impl Into<String>,
         codex_error: CodexErr,
-        retry_delay: Option<std::time::Duration>,
+        retry: Option<(std::time::Duration, codex_protocol::protocol::RetryWaitKind)>,
     ) {
         let additional_details = codex_error.to_string();
         let codex_error_info = CodexErrorInfo::ResponseStreamDisconnected {
@@ -6068,7 +6069,9 @@ impl Session {
             message: message.into(),
             codex_error_info: Some(codex_error_info),
             additional_details: Some(additional_details),
-            retry_delay_ms: retry_delay.map(|delay| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX)),
+            retry_delay_ms: retry
+                .map(|(delay, _)| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX)),
+            retry_wait_kind: retry.map(|(_, kind)| kind),
         });
         self.send_event(turn_context, event).await;
     }

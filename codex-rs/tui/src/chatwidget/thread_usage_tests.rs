@@ -470,6 +470,7 @@ async fn replayed_errors_do_not_start_live_billing_refreshes() {
             thread_id: thread_id.to_string(),
             turn_id: "replayed-turn".to_string(),
             retry_delay_ms: None,
+            retry_wait_kind: None,
         });
         chat.handle_server_notification(notification.clone(), Some(replay_kind));
         assert!(
