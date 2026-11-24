@@ -821,3 +821,103 @@ async fn a_responses_stream_that_never_starts_times_out() {
         "{waited:?}"
     );
 }
+
+fn retrying_provider(idle: Duration) -> Provider {
+    let mut provider = provider("openai");
+    provider.stream_idle_timeout = idle;
+    provider.retry = codex_api::RetryConfig {
+        max_attempts: 4,
+        base_delay: Duration::from_millis(200),
+        retry_429: false,
+        retry_5xx: true,
+        retry_transport: true,
+    };
+    provider
+}
+
+/// Angelo fork: the wait for a response to start is bounded per attempt, so a server's Retry-After longer
+/// than the stream idle limit is honoured between attempts, never cut short as "no response".
+#[tokio::test(start_paused = true)]
+async fn a_retry_after_longer_than_the_idle_limit_is_honoured() {
+    #[derive(Clone)]
+    struct BusyThenAnswers(Arc<Mutex<u32>>);
+    impl HttpTransport for BusyThenAnswers {
+        async fn execute(&self, _req: Request) -> Result<Response, TransportError> {
+            Err(TransportError::Build("unused".to_string()))
+        }
+        async fn stream(&self, _req: Request) -> Result<StreamResponse, TransportError> {
+            let mut attempts = self.0.lock().expect("lock");
+            *attempts += 1;
+            if *attempts == 1 {
+                return Err(TransportError::Http {
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    url: None,
+                    headers: None,
+                    body: None,
+                    retry_after: codex_http_client::RetryAfter::from_delay(Duration::from_secs(400)),
+                });
+            }
+            Ok(StreamResponse {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                bytes: Box::pin(futures::stream::empty()),
+            })
+        }
+    }
+    let attempts = Arc::new(Mutex::new(0));
+    let client = ResponsesClient::new(
+        BusyThenAnswers(Arc::clone(&attempts)),
+        retrying_provider(Duration::from_secs(300)),
+        Arc::new(NoAuth),
+    );
+    let started = tokio::time::Instant::now();
+    let result = client
+        .stream(
+            serde_json::json!({ "echo": true }),
+            HeaderMap::new(),
+            Compression::None,
+            /*turn_state*/ None,
+        )
+        .await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert_eq!(*attempts.lock().expect("lock"), 2);
+    assert!(started.elapsed() >= Duration::from_secs(400), "the server's 400 s were waited out");
+}
+
+/// Angelo fork: attempts that fail on their own before the limit (a connection that times out, many times
+/// in a row) keep their own error, never "no response", whatever their total.
+#[tokio::test(start_paused = true)]
+async fn attempts_that_fail_on_their_own_keep_their_error() {
+    #[derive(Clone)]
+    struct ConnectTimesOut;
+    impl HttpTransport for ConnectTimesOut {
+        async fn execute(&self, _req: Request) -> Result<Response, TransportError> {
+            Err(TransportError::Build("unused".to_string()))
+        }
+        async fn stream(&self, _req: Request) -> Result<StreamResponse, TransportError> {
+            tokio::time::sleep(Duration::from_secs(75)).await;
+            Err(TransportError::Timeout)
+        }
+    }
+    let client = ResponsesClient::new(
+        ConnectTimesOut,
+        retrying_provider(Duration::from_secs(300)),
+        Arc::new(NoAuth),
+    );
+    let started = tokio::time::Instant::now();
+    let error = client
+        .stream(
+            serde_json::json!({ "echo": true }),
+            HeaderMap::new(),
+            Compression::None,
+            /*turn_state*/ None,
+        )
+        .await
+        .err()
+        .expect("every attempt fails");
+    assert!(
+        matches!(&error, ApiError::Transport(TransportError::Timeout)),
+        "{error:?}"
+    );
+    assert!(started.elapsed() >= Duration::from_secs(375), "five attempts of 75 s, past the 300 s limit");
+}
