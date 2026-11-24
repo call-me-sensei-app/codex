@@ -66,6 +66,11 @@ pub struct ErrorNotification {
     pub will_retry: bool,
     pub thread_id: String,
     pub turn_id: String,
+    /// Angelo fork: with `willRetry`, how long the app-server waits before it sends the request
+    /// again, in milliseconds (the server's advice or its own backoff); absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub retry_delay_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

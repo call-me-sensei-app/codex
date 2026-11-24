@@ -98,3 +98,81 @@ async fn stream_retry_preserves_deadline_across_delayed_notification() {
         "retry resumed at {resumed_at:?}, expected {advice:?}"
     );
 }
+
+// Angelo fork: which scheduled retries a client hears about (`report_retry`), as a release build decides it.
+const RELEASE: bool = false;
+const WEBSOCKET: bool = true;
+
+#[test]
+fn a_short_local_first_websocket_retry_stays_hidden_in_release_builds() {
+    assert!(!super::report_retry(1, RELEASE, WEBSOCKET, false, Duration::from_millis(200)));
+    assert!(!super::report_retry(1, RELEASE, WEBSOCKET, false, Duration::from_millis(4_999)));
+}
+
+#[test]
+fn a_server_advised_first_websocket_retry_is_reported() {
+    // A 429 whose Retry-After said 576 s: the client waited it out in silence before this.
+    assert!(super::report_retry(1, RELEASE, WEBSOCKET, true, Duration::from_secs(576)));
+    // Advice is reported whatever its length: the server, not Codex, chose the wait.
+    assert!(super::report_retry(1, RELEASE, WEBSOCKET, true, Duration::from_millis(1)));
+}
+
+#[test]
+fn a_long_local_first_websocket_retry_is_reported() {
+    assert!(super::report_retry(1, RELEASE, WEBSOCKET, false, Duration::from_secs(5)));
+    assert!(super::report_retry(1, RELEASE, WEBSOCKET, false, Duration::from_secs(60)));
+}
+
+#[test]
+fn every_retry_upstream_already_reported_stays_reported() {
+    assert!(super::report_retry(2, RELEASE, WEBSOCKET, false, Duration::ZERO));
+    assert!(super::report_retry(1, RELEASE, !WEBSOCKET, false, Duration::ZERO));
+    assert!(super::report_retry(1, true, WEBSOCKET, false, Duration::ZERO));
+}
+
+/// The notice of a scheduled retry carries the wait it announces, sent before the wait starts.
+#[tokio::test]
+async fn a_server_advised_retry_notice_carries_its_wait() {
+    let (session, turn_context, rx) = crate::session::tests::make_session_and_context_with_rx().await;
+    let step_context = StepContext::for_test(turn_context);
+    let mut client_session = session.services.model_client.new_session();
+    let mut retry_state = ResponsesStreamRetryState::default();
+
+    tokio::time::pause();
+    let advice = RetryAfter::from_delay(Duration::from_secs(576)).expect("retry deadline");
+    let retry = handle_response_stream_error(
+        &mut retry_state,
+        /*max_retries*/ 5,
+        CodexErr::InternalServerError.with_retry_after(advice),
+        &mut client_session,
+        &session,
+        &step_context,
+        ResponsesStreamRequest::Sampling,
+    );
+    tokio::pin!(retry);
+    assert!(futures::poll!(&mut retry).is_pending(), "the retry waits for the server's deadline");
+
+    let mut announced = None;
+    while let Ok(event) = rx.try_recv() {
+        if let codex_protocol::protocol::EventMsg::StreamError(notice) = event.msg {
+            announced = notice.retry_delay_ms;
+        }
+    }
+    assert_eq!(announced, Some(576_000), "the notice names the wait before it starts");
+
+    tokio::time::advance(Duration::from_secs(576)).await;
+    retry.await.expect("retry should be allowed");
+}
+
+/// A notice carries no wait when it announces none (an older client reads exactly what it did).
+#[test]
+fn a_notice_without_a_wait_serializes_as_before() {
+    let notice = codex_protocol::protocol::StreamErrorEvent {
+        message: "Reconnecting... 1/5".to_string(),
+        codex_error_info: None,
+        additional_details: None,
+        retry_delay_ms: None,
+    };
+    let json = serde_json::to_value(&notice).expect("serialize");
+    assert!(json.get("retry_delay_ms").is_none(), "{json}");
+}

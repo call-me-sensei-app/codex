@@ -5695,3 +5695,30 @@ fn turn_start_prompt_cache_ttl_uses_the_responses_wire_values() {
         .is_err()
     );
 }
+
+// Angelo fork: an error notice that announces a retry names its wait as `retryDelayMs`.
+#[test]
+fn error_notification_carries_a_retry_delay_only_when_known() {
+    let error = TurnError {
+        message: "Reconnecting... 1/5".to_string(),
+        codex_error_info: None,
+        additional_details: None,
+        misalignment: None,
+    };
+    let with_wait = ErrorNotification {
+        error: error.clone(),
+        will_retry: true,
+        thread_id: "thread-1".to_string(),
+        turn_id: "turn-1".to_string(),
+        retry_delay_ms: Some(576_000),
+    };
+    let json = serde_json::to_value(&with_wait).expect("serialize");
+    assert_eq!(json["retryDelayMs"], serde_json::json!(576_000));
+    assert_eq!(serde_json::from_value::<ErrorNotification>(json).expect("round trip"), with_wait);
+
+    let without = ErrorNotification { retry_delay_ms: None, ..with_wait };
+    let json = serde_json::to_value(&without).expect("serialize");
+    assert!(json.get("retryDelayMs").is_none(), "{json}");
+    let older = serde_json::json!({"error": json["error"], "willRetry": true, "threadId": "thread-1", "turnId": "turn-1"});
+    assert_eq!(serde_json::from_value::<ErrorNotification>(older).expect("an older payload"), without);
+}

@@ -4198,6 +4198,11 @@ pub struct StreamErrorEvent {
     /// are exhausted).
     #[serde(default)]
     pub additional_details: Option<String>,
+    /// Angelo fork: how long Codex waits before it sends the request again, in milliseconds, when
+    /// this notice announces a scheduled retry (the server's advice or Codex's own backoff).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_delay_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]

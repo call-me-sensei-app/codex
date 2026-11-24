@@ -21,6 +21,8 @@ use tokio::time::Instant;
 use tracing::warn;
 
 const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
+/// Angelo fork: a retry wait at least this long is always reported, so a client never waits it out in silence.
+const REPORTED_RETRY_WAIT: Duration = Duration::from_secs(5);
 const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy)]
@@ -120,8 +122,13 @@ pub(crate) async fn handle_response_stream_error(
             ?retry_delay,
             "stream connection failed; waiting to retry"
         );
-        sess.notify_stream_error(turn_context, "Reconnecting... waiting for network", err)
-            .await;
+        sess.notify_stream_error(
+            turn_context,
+            "Reconnecting... waiting for network",
+            err,
+            Some(retry_delay),
+        )
+        .await;
         retry_state.connection_retries = retry_state.connection_retries.saturating_add(1);
         codex_client::record_retry!(retry_state.connection_retries, retry_delay, operation);
         tokio::time::sleep(retry_delay).await;
@@ -138,20 +145,32 @@ pub(crate) async fn handle_response_stream_error(
             turn_context.model_info(),
         );
     if switched {
+        let fallback_warning = format!("Falling back from WebSockets to HTTPS transport. {err:#}");
         // Changing transport must not bypass the server's retry deadline.
         if let Some(retry_after) = retry_after {
+            // Angelo fork: a server-advised wait is reported before it is waited out.
+            let wait = retry_after.deadline().saturating_duration_since(Instant::now());
+            sess.notify_stream_error(
+                turn_context,
+                "Reconnecting... falling back to HTTPS",
+                err,
+                Some(wait),
+            )
+            .await;
             tokio::time::sleep_until(retry_after.deadline()).await;
         }
         sess.send_event(
             turn_context,
             EventMsg::Warning(WarningEvent {
-                message: format!("Falling back from WebSockets to HTTPS transport. {err:#}"),
+                message: fallback_warning,
             }),
         )
         .await;
+        retry_state.retries = 0;
+        return Ok(());
     }
     // Another request can already have switched this session to HTTP.
-    if switched || requires_http_fallback {
+    if requires_http_fallback {
         retry_state.retries = 0;
         return Ok(());
     }
@@ -160,25 +179,28 @@ pub(crate) async fn handle_response_stream_error(
         retry_state.retries = retry_count;
         log_retry(request, turn_context, &err, retry_count, max_retries, delay);
 
-        // In release builds, hide the first websocket retry notification to reduce noisy
-        // transient reconnect messages. In debug builds, keep full visibility for diagnosis.
-        let report_error = retry_count > 1
-            || cfg!(debug_assertions)
-            || !sess.services.model_client.responses_websocket_enabled();
-        if report_error {
+        // Use one clock sample so local backoff telemetry retains the selected delay. The deadline
+        // is fixed before the notice, so reporting never lengthens the wait.
+        let now = Instant::now();
+        let retry_at = retry_after.map(RetryAfter::deadline).unwrap_or(now + delay);
+        let delay = retry_at.saturating_duration_since(now);
+        if report_retry(
+            retry_count,
+            cfg!(debug_assertions),
+            sess.services.model_client.responses_websocket_enabled(),
+            retry_after.is_some(),
+            delay,
+        ) {
             // Surface retry information to any UI/front-end so the user understands what is
             // happening instead of staring at a seemingly frozen screen.
             sess.notify_stream_error(
                 turn_context,
                 format!("Reconnecting... {retry_count}/{max_retries}"),
                 err,
+                Some(delay),
             )
             .await;
         }
-        // Use one clock sample so local backoff telemetry retains the selected delay.
-        let now = Instant::now();
-        let retry_at = retry_after.map(RetryAfter::deadline).unwrap_or(now + delay);
-        let delay = retry_at.saturating_duration_since(now);
         codex_client::record_retry!(retry_count, delay, operation);
         tokio::time::sleep_until(retry_at).await;
         return Ok(());
@@ -191,6 +213,25 @@ pub(crate) async fn handle_response_stream_error(
             retry_at: retry_after.map(RetryAfter::deadline),
         });
     Err(err)
+}
+
+/// Whether a scheduled retry is reported to the client (`notify_stream_error`).
+///
+/// In release builds the first websocket retry stays hidden, to reduce noisy transient reconnect
+/// messages; debug builds keep full visibility for diagnosis. Angelo fork: never a retry whose
+/// wait the server advised (`Retry-After`, which can be many minutes) or one long enough for a
+/// client to see a frozen turn: those are always reported, with their wait. Only the notice
+/// changes; which requests are retried, how often and how long Codex waits do not.
+pub(crate) fn report_retry(
+    retry_count: u64,
+    debug_build: bool,
+    websocket: bool,
+    server_advised: bool,
+    wait: Duration,
+) -> bool {
+    // RED: upstream's rule, unchanged (the next commit reports server-advised and long waits).
+    let _ = (server_advised, wait, REPORTED_RETRY_WAIT);
+    retry_count > 1 || debug_build || !websocket
 }
 
 fn log_retry(

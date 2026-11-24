@@ -375,15 +375,18 @@ async fn run_compact_task_inner_impl(
                     return Err(e);
                 };
                 let retry_after = e.retry_after();
+                // Angelo fork: the deadline is fixed first, so the notice carries the wait.
+                let now = tokio::time::Instant::now();
+                let retry_at = retry_after
+                    .map(RetryAfter::deadline)
+                    .unwrap_or_else(|| now + delay);
                 sess.notify_stream_error(
                     turn_context.as_ref(),
                     format!("Reconnecting... {retries}/{max_retries}"),
                     e,
+                    Some(retry_at.saturating_duration_since(now)),
                 )
                 .await;
-                let retry_at = retry_after
-                    .map(RetryAfter::deadline)
-                    .unwrap_or_else(|| tokio::time::Instant::now() + delay);
                 tokio::time::sleep_until(retry_at).await;
             }
             Err(e) => return Err(e),
