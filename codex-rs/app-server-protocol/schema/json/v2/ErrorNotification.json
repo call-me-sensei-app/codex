@@ -214,6 +214,39 @@
       ],
       "type": "string"
     },
+    "RetryWaitKind": {
+      "description": "Angelo fork: what a scheduled retry's wait is for.",
+      "oneOf": [
+        {
+          "description": "The server said how long to wait (`Retry-After`).",
+          "enum": [
+            "serverAdvised"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The app-server's own backoff after a failed or silent request.",
+          "enum": [
+            "backoff"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The network is unreachable; the app-server waits to reconnect.",
+          "enum": [
+            "network"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A kind a newer app-server names that this client does not know.",
+          "enum": [
+            "unknown"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "TurnError": {
       "properties": {
         "additionalDetails": {
@@ -258,6 +291,26 @@
   "properties": {
     "error": {
       "$ref": "#/definitions/TurnError"
+    },
+    "retryDelayMs": {
+      "description": "Angelo fork: with `willRetry`, how long the app-server waits before it sends the request again, in milliseconds (the server's advice or its own backoff); absent when unknown.",
+      "format": "uint64",
+      "minimum": 0.0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "retryWaitKind": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RetryWaitKind"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Angelo fork: what that wait is for, with `retryDelayMs`."
     },
     "threadId": {
       "type": "string"
