@@ -4219,6 +4219,9 @@ pub enum RetryWaitKind {
     Backoff,
     /// The network is unreachable; Codex waits to reconnect.
     Network,
+    /// A kind a newer Codex names that this one does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]

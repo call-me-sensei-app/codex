@@ -88,6 +88,9 @@ pub enum RetryWaitKind {
     Backoff,
     /// The network is unreachable; the app-server waits to reconnect.
     Network,
+    /// A kind a newer app-server names that this client does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 impl From<codex_protocol::protocol::RetryWaitKind> for RetryWaitKind {
@@ -96,6 +99,7 @@ impl From<codex_protocol::protocol::RetryWaitKind> for RetryWaitKind {
             codex_protocol::protocol::RetryWaitKind::ServerAdvised => Self::ServerAdvised,
             codex_protocol::protocol::RetryWaitKind::Backoff => Self::Backoff,
             codex_protocol::protocol::RetryWaitKind::Network => Self::Network,
+            codex_protocol::protocol::RetryWaitKind::Unknown => Self::Unknown,
         }
     }
 }

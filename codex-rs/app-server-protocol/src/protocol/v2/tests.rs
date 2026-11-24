@@ -5729,6 +5729,9 @@ fn error_notification_carries_a_retry_delay_only_when_known() {
     ] {
         assert_eq!(serde_json::to_value(RetryWaitKind::from(core)).expect("kind"), serde_json::json!(wire));
     }
+    // A kind a newer app-server names still reads: as Unknown, never a failed notification.
+    let newer: RetryWaitKind = serde_json::from_value(serde_json::json!("somethingNew")).expect("forward compatible");
+    assert_eq!(newer, RetryWaitKind::Unknown);
     let older = serde_json::json!({"error": json["error"], "willRetry": true, "threadId": "thread-1", "turnId": "turn-1"});
     assert_eq!(serde_json::from_value::<ErrorNotification>(older).expect("an older payload"), without);
 }
