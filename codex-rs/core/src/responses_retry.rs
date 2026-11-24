@@ -229,9 +229,7 @@ pub(crate) fn report_retry(
     server_advised: bool,
     wait: Duration,
 ) -> bool {
-    // RED: upstream's rule, unchanged (the next commit reports server-advised and long waits).
-    let _ = (server_advised, wait, REPORTED_RETRY_WAIT);
-    retry_count > 1 || debug_build || !websocket
+    retry_count > 1 || debug_build || !websocket || server_advised || wait >= REPORTED_RETRY_WAIT
 }
 
 fn log_retry(
