@@ -256,8 +256,9 @@ async fn an_idle_stream_times_out() {
 }
 
 /// Angelo fork: Gemini sends its response headers with its first output, so a request whose response
-/// never starts is bounded by the stream idle limit too, with the same retryable error kind.
-#[tokio::test]
+/// never starts is bounded by the stream idle limit too, with the same retryable error kind (on virtual
+/// time: the real 360 s limit).
+#[tokio::test(start_paused = true)]
 async fn a_response_that_never_starts_times_out() {
     struct NeverAnswers;
     impl HttpTransport for NeverAnswers {
@@ -269,19 +270,25 @@ async fn a_response_that_never_starts_times_out() {
         }
     }
     let mut provider = provider();
-    provider.stream_idle_timeout = Duration::from_millis(20);
+    provider.stream_idle_timeout = Duration::from_secs(360);
     let client = GeminiClient::new(NeverAnswers, provider, Arc::new(KeyAuth));
+    let started = tokio::time::Instant::now();
     let outcome = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(3600),
         client.stream_request(request(), ResponsesOptions::default()),
     )
     .await;
     let Ok(result) = outcome else {
-        panic!("the request waited past the stream idle limit for a response that never started");
+        panic!("the request waited an hour for a response that never started");
     };
     let error = result.err().expect("a response that never starts fails");
     assert!(
         matches!(&error, ApiError::Stream(message) if message.contains("no response")),
         "{error:?}"
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(360) && waited < Duration::from_secs(361),
+        "{waited:?}"
     );
 }

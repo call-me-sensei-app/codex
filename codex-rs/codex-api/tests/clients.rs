@@ -778,3 +778,46 @@ async fn async_auth_provider_rejects_sync_resolution_and_authenticates_requests(
     );
     Ok(())
 }
+
+/// Angelo fork: every HTTP streaming wire bounds the wait for a response to start by the provider's stream idle
+/// limit, with the retryable error an idle stream returns (on virtual time: the real 360 s limit).
+#[tokio::test(start_paused = true)]
+async fn a_responses_stream_that_never_starts_times_out() {
+    #[derive(Clone)]
+    struct NeverAnswers;
+    impl HttpTransport for NeverAnswers {
+        async fn execute(&self, _req: Request) -> Result<Response, TransportError> {
+            Err(TransportError::Build("unused".to_string()))
+        }
+        async fn stream(&self, _req: Request) -> Result<StreamResponse, TransportError> {
+            futures::future::pending().await
+        }
+    }
+    let mut provider = provider("openai");
+    provider.stream_idle_timeout = Duration::from_secs(360);
+    let client = ResponsesClient::new(NeverAnswers, provider, Arc::new(NoAuth));
+    let started = tokio::time::Instant::now();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3600),
+        client.stream(
+            serde_json::json!({ "echo": true }),
+            HeaderMap::new(),
+            Compression::None,
+            /*turn_state*/ None,
+        ),
+    )
+    .await;
+    let Ok(result) = outcome else {
+        panic!("the request waited an hour for a response that never started");
+    };
+    let error = result.err().expect("a response that never starts fails");
+    assert!(
+        matches!(&error, ApiError::Stream(message) if message.contains("no response")),
+        "{error:?}"
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(360) && waited < Duration::from_secs(361),
+        "{waited:?}"
+    );
+}
