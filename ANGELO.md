@@ -30,7 +30,7 @@ The 0.170 carry (from 0.166) dropped "a turn's provider check reuses an
 unchanged config", which upstream #59503 made unnecessary, and added
 `turn/start.promptCacheTtl` and the code-mode `image()` detail patch.
 
-The fork carries twelve patches and will be retired as soon as upstream Codex
+The fork carries fourteen patches and will be retired as soon as upstream Codex
 ships equivalents. Everything else is upstream code, unchanged. The upstream
 `LICENSE` (Apache-2.0) and `NOTICE` apply to the whole tree.
 
@@ -528,6 +528,51 @@ configuration or instructions still happen under `CODEX_HOME`: sessions, the sta
 Upstream has the loader setting and the `codex exec` flag, not the app-server flag, the `.env` and `AGENTS.md`
 handling or the write refusal.
 
+## The patch: a scheduled retry names its wait (`retryDelayMs`, `retryWaitKind`)
+
+When a model request fails or goes silent, Codex waits and sends it again. A server can name the wait (a 429's
+`Retry-After`): Angelo's 2.1.0 gate saw 576 s. Release builds hid the first retry notice on WebSockets, and no
+notice named its wait, so the client saw a frozen turn and could neither show the wait nor keep waiting for it.
+
+* `report_retry()` (core `responses_retry.rs`) reports every retry whose wait the server advised, or that waits
+  5 s or more (`REPORTED_RETRY_WAIT`), the first on WebSockets included; a short local first retry stays hidden
+  as upstream decides. Which requests are retried, how often and how long Codex waits are unchanged. The
+  deadline is fixed before the notice is sent, so reporting never lengthens a wait (a local backoff now counts
+  the notice's own time, so it can end a few milliseconds sooner).
+* The notice (`StreamErrorEvent`, app-server v2 `ErrorNotification` with `willRetry`) carries `retryDelayMs`,
+  the wait in milliseconds, and `retryWaitKind`: `serverAdvised` (`Retry-After`), `backoff` (Codex's own) or
+  `network` (`UnboundedConnectionRetries` waiting to reconnect); `unknown` reads a kind a newer server names.
+  Both are optional and omitted when unknown, so an older client reads exactly what it did.
+* The WebSocket-to-HTTPS fallback, which waits out a server deadline before re-sending, now sends a notice with
+  that wait before it waits; upstream only warned after it. Compaction re-sends carry their wait too.
+
+* `codex-rs/core/src/responses_retry_tests.rs`: the release rule (`report_retry`, as a release build decides: cargo
+  tests are debug builds, which report everything), the wait kind, and a 576 s server-advised first retry whose
+  notice names its wait before it starts (virtual time).
+* `codex-rs/app-server-protocol/src/protocol/v2/tests.rs`
+  (`error_notification_carries_a_retry_delay_only_when_known`): the fields' names, their omission, an older
+  payload and an unknown kind.
+
+## The patch: a streaming response that never starts is bounded
+
+Gemini sends its response headers only with its first output. A request after a tool result that never got them
+(Angelo's 2.1.0 Neon gate) waited with no limit: `stream_idle_timeout` bounded only the silence between chunks.
+
+* `EndpointSession::stream_encoded_json_with`, which every HTTP streaming request passes (Responses over HTTP, the
+  Gemini wire), bounds each send attempt's wait for its response to start by the provider's
+  `stream_idle_timeout`. The bound sits inside the request retry loop, around one `transport.stream(req)`:
+  backoff and `Retry-After` sleeps between attempts never count, and an attempt that fails sooner (a refused or
+  failed connection, a 5xx) keeps its own error and retry rules. A timed-out attempt is not retried by that loop
+  (it travels as `TransportError::Build`, which `RetryOn::should_retry` refuses) and ends as `ApiError::Stream`,
+  the retryable kind an idle stream returns: the turn's own retry re-sends it, announcing the wait.
+* Responses over WebSockets is bounded already: its handshake by `websocket_connect_timeout`, each frame (the
+  first after a request included) by the idle limit.
+
+* `codex-rs/codex-api/tests/clients.rs`: a Responses stream that never starts times out after exactly the limit;
+  an attempt that never answers is sent once whatever `max_attempts`; a `Retry-After` longer than the limit is
+  honoured; attempts that fail on their own keep their error (all on virtual time).
+* `codex-rs/codex-api/src/gemini/client_tests.rs` (`a_response_that_never_starts_times_out`).
+
 ## Tests
 
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
@@ -688,4 +733,5 @@ notification announces each request), and whether
 dynamic tools can be made to run one call at a time again, whether Codex speaks
 Gemini's native API or Google serves the Responses API, and whether `codex app-server`
 takes `--ignore-user-config` and then reads and writes nothing of the person's
-`CODEX_HOME` but the sign-in.
+`CODEX_HOME` but the sign-in, whether a retry notice names its wait and the first server-advised WebSocket
+retry is reported, and whether a streaming request's wait for its response to start is bounded.
