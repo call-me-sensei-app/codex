@@ -573,8 +573,28 @@ Gemini sends its response headers only with its first output. A request after a 
   honoured; attempts that fail on their own keep their error (all on virtual time).
 * `codex-rs/codex-api/src/gemini/client_tests.rs` (`a_response_that_never_starts_times_out`).
 
+## The patch: `configRequirements/read` lists `denyRead`
+
+Angelo runs the agent's file access through its own tools (scripts in Blender, file tools), with Codex's shell,
+`apply_patch` and `view_image` off, so Codex's sandbox never sees those reads. An administrator's deny-read rules
+(`[permissions.filesystem] deny_read`, composed additively from the system `requirements.toml`, MDM and the cloud
+bundle) must still bind them, and only Codex knows the composed set (the cloud bundle is fetched with the sign-in).
+
+* `ConfigRequirements.denyRead` (`configRequirements/read`, and the startup response that carries the same
+  requirements): each composed pattern as Codex normalized it (`FilesystemDenyReadPattern`: absolute, a glob's literal
+  folder resolved), in composition order; absent when no source sets one. Nothing else changes: Codex applies the set
+  to its own sandboxed operations as before.
+* Angelo reads it at every app-server start and enforces the union of it and its own reading of the same sources,
+  refusing wider, never narrower, and logging any pattern one side has and the other lacks (Angelo
+  `doc/angelo/script_confinement.rst`, "Deny-read policies"; Slack report 78699a4e).
+
+Upstream exposes the other requirement fields but not this one; send it with the fork's other app-server additions.
+
 ## Tests
 
+* `codex-rs/app-server/src/request_processors/config_processor.rs`
+  (`requirements_api_includes_deny_read`) and `codex-rs/app-server/tests/suite/v2/config_requirements_application.rs`
+  (`deny_read_is_exposed_for_hosts_that_run_their_own_tools`): the composed list on the wire, absent without one.
 * `codex-rs/app-server/tests/suite/v2/thread_cache_affinity_key_tests.rs`:
   routing on start (legacy and paginated history), persistence and replacement
   across app-server restarts, forks, validation and the experimental-API gate.

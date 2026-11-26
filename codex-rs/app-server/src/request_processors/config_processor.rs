@@ -599,6 +599,17 @@ pub(crate) fn map_requirements_to_api(
         }),
         allowed_permission_profiles: requirements.allowed_permission_profiles,
         default_permissions: requirements.default_permissions,
+        deny_read: requirements
+            .permissions
+            .as_ref()
+            .and_then(|permissions| permissions.filesystem.as_ref())
+            .and_then(|filesystem| filesystem.deny_read.as_ref())
+            .map(|patterns| {
+                patterns
+                    .iter()
+                    .map(|pattern| pattern.as_str().to_string())
+                    .collect()
+            }),
         allowed_web_search_modes: requirements.allowed_web_search_modes.map(|modes| {
             let mut normalized = modes
                 .into_iter()
@@ -1115,6 +1126,30 @@ client_id = "mcp-client"
 
         assert_eq!(mapped.allow_managed_hooks_only, Some(true));
         assert_eq!(mapped.hooks, None);
+    }
+
+    #[test]
+    fn requirements_api_includes_deny_read() {
+        // Angelo enforces these in its own tools (Slack report 78699a4e): the composed set, in order, as normalized.
+        let (absolute, glob) = if cfg!(windows) {
+            (r"C:\secret", r"C:\data/**/*.pem")
+        } else {
+            ("/secret", "/data/**/*.pem")
+        };
+        let requirements: ConfigRequirementsToml = toml::from_str(&format!(
+            "[permissions.filesystem]\ndeny_read = [{absolute:?}, {glob:?}]\n"
+        ))
+        .expect("requirements");
+        let denied = map_test_requirements(requirements)
+            .deny_read
+            .expect("deny_read exposed");
+        assert_eq!(denied.len(), 2, "{denied:?}");
+        assert!(denied[0].ends_with("secret"), "{denied:?}");
+        assert!(denied[1].ends_with("**/*.pem"), "{denied:?}");
+        assert_eq!(
+            map_test_requirements(ConfigRequirementsToml::default()).deny_read,
+            None
+        );
     }
 
     #[test]

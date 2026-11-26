@@ -433,6 +433,11 @@ pub struct ConfigRequirements {
     pub allowed_windows_sandbox_implementations: Option<Vec<WindowsSandboxImplementation>>,
     pub allowed_permission_profiles: Option<BTreeMap<String, bool>>,
     pub default_permissions: Option<String>,
+    /// Paths and glob patterns no sandboxed read may reach (`permissions.filesystem.deny_read`), composed
+    /// additively from every requirements source (system file, MDM, cloud bundle), as Codex normalized them:
+    /// absolute, a glob's literal folder resolved. Clients that run their own tools (an embedding host) apply
+    /// them there too. Older servers omit this field.
+    pub deny_read: Option<Vec<String>>,
     pub allowed_web_search_modes: Option<Vec<WebSearchMode>>,
     pub allow_managed_hooks_only: Option<bool>,
     pub allow_browser_and_computer_use: Option<bool>,

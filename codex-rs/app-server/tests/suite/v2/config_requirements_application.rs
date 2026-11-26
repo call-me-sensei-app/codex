@@ -125,3 +125,37 @@ async fn application_requirements_read_rejects_invalid_configuration() -> Result
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deny_read_is_exposed_for_hosts_that_run_their_own_tools() -> Result<()> {
+    // Angelo's tools read files outside Codex's sandbox; it applies the same set there (Slack report 78699a4e).
+    let home = TempDir::new()?;
+    let denied = home.path().join("denied");
+    std::fs::create_dir(&denied)?;
+    std::fs::write(
+        home.path().join("requirements.toml"),
+        format!(
+            "[permissions.filesystem]\ndeny_read = [{:?}, {:?}]\n",
+            denied.display().to_string(),
+            format!("{}/**/*.pem", home.path().display())
+        ),
+    )?;
+    let mut server = start_server(&home).await?;
+    let wire = read_requirements(&mut server).await?;
+    let listed = wire["requirements"]["denyRead"]
+        .as_array()
+        .expect("denyRead list")
+        .iter()
+        .map(|value| value.as_str().expect("string").to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed[0].ends_with("denied"), "{listed:?}");
+    assert!(listed[1].ends_with("**/*.pem"), "{listed:?}");
+
+    let home = TempDir::new()?;
+    std::fs::write(home.path().join("requirements.toml"), "allow_remote_control = false\n")?;
+    let mut server = start_server(&home).await?;
+    let wire = read_requirements(&mut server).await?;
+    assert_eq!(wire["requirements"]["denyRead"], Value::Null);
+    Ok(())
+}
