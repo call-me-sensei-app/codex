@@ -6543,6 +6543,16 @@
             "null"
           ]
         },
+        "denyRead": {
+          "description": "Paths and glob patterns no sandboxed read may reach (`permissions.filesystem.deny_read`), composed additively from every requirements source (system file, MDM, cloud bundle), as Codex normalized them: absolute, a glob's literal folder resolved. Clients that run their own tools (an embedding host) apply them there too. Older servers omit this field.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "enforceResidency": {
           "anyOf": [
             {

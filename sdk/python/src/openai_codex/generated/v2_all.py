@@ -2942,6 +2942,58 @@ class ModelAvailabilityNux(BaseModel):
     message: str
 
 
+class ModelInputImage(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    call_id: Annotated[
+        str | None,
+        Field(
+            alias="callId",
+            description="Call ID of the tool call output carrying the image; null for message images. In code mode this is the `exec` call whose script forwarded the image.",
+        ),
+    ] = None
+    content_index: Annotated[
+        int,
+        Field(
+            alias="contentIndex", description="Position of the image in the item's content.", ge=0
+        ),
+    ]
+    item_id: Annotated[
+        str | None,
+        Field(
+            alias="itemId",
+            description="ID of the conversation item carrying the image (a message or a tool call output).",
+        ),
+    ] = None
+    sha256: Annotated[
+        str, Field(description="Lowercase hex SHA-256 of the image bytes the request carried.")
+    ]
+    source_sha256: Annotated[
+        str | None,
+        Field(
+            alias="sourceSha256",
+            description="Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to resize or convert it). Null when the request carried the received bytes unchanged, when this session did not prepare the image, or when two different sources produced the same prepared bytes and the image's placement does not tell which.",
+        ),
+    ] = None
+
+
+class ModelInputImagesNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    images: list[ModelInputImage]
+    response_id: Annotated[
+        str | None,
+        Field(
+            alias="responseId",
+            description="The provider's response ID for the consumed request, when it sent one.",
+        ),
+    ] = None
+    thread_id: Annotated[str, Field(alias="threadId")]
+    turn_id: Annotated[str, Field(alias="turnId")]
+
+
 class ModelListParams(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -3053,6 +3105,15 @@ class ModelProviderListParams(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+
+
+class ModelRequestStartedNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    request: Annotated[int, Field(ge=0)]
+    thread_id: Annotated[str, Field(alias="threadId")]
+    turn_id: Annotated[str, Field(alias="turnId")]
 
 
 class ModelRerouteReason(RootModel[Literal["highRiskCyberActivity"]]):
@@ -3895,6 +3956,11 @@ class ProjectSortKey(Enum):
     recency_at = "recencyAt"
 
 
+class PromptCacheTtl(Enum):
+    field_30m = "30m"
+    field_12h = "12h"
+
+
 class OpenaiProviderSettings(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -4522,6 +4588,13 @@ class ResponsesApiWebSearchAction(
     )
 
 
+class RetryWaitKind(Enum):
+    server_advised = "serverAdvised"
+    backoff = "backoff"
+    network = "network"
+    unknown = "unknown"
+
+
 class ReviewDelivery(Enum):
     inline = "inline"
 
@@ -4767,6 +4840,41 @@ class ThreadEnvironmentDisconnectedServerNotification(BaseModel):
         Field(title="Thread/environment/disconnectedNotificationMethod"),
     ]
     params: EnvironmentConnectionNotification
+
+
+class TurnModelInputImagesServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["turn/modelInputImages"], Field(title="Turn/modelInputImagesNotificationMethod")
+    ]
+    params: ModelInputImagesNotification
+
+
+class TurnModelRequestStartedServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["turn/modelRequestStarted"],
+        Field(title="Turn/modelRequestStartedNotificationMethod"),
+    ]
+    params: ModelRequestStartedNotification
 
 
 class ItemAgentMessageDeltaServerNotification(BaseModel):
@@ -12137,6 +12245,21 @@ class ErrorNotification(BaseModel):
         populate_by_name=True,
     )
     error: TurnError
+    retry_delay_ms: Annotated[
+        int | None,
+        Field(
+            alias="retryDelayMs",
+            description="Angelo fork: with `willRetry`, how long the app-server waits before it sends the request again, in milliseconds (the server's advice or its own backoff); absent when unknown.",
+            ge=0,
+        ),
+    ] = None
+    retry_wait_kind: Annotated[
+        RetryWaitKind | None,
+        Field(
+            alias="retryWaitKind",
+            description="Angelo fork: what that wait is for, with `retryDelayMs`.",
+        ),
+    ] = None
     thread_id: Annotated[str, Field(alias="threadId")]
     turn_id: Annotated[str, Field(alias="turnId")]
     will_retry: Annotated[bool, Field(alias="willRetry")]
@@ -13174,6 +13297,13 @@ class ConfigRequirements(BaseModel):
     ] = None
     computer_use: Annotated[ComputerUseRequirements | None, Field(alias="computerUse")] = None
     default_permissions: Annotated[str | None, Field(alias="defaultPermissions")] = None
+    deny_read: Annotated[
+        list[str] | None,
+        Field(
+            alias="denyRead",
+            description="Paths and glob patterns no sandboxed read may reach (`permissions.filesystem.deny_read`), composed additively from every requirements source (system file, MDM, cloud bundle), as Codex normalized them: absolute, a glob's literal folder resolved. Clients that run their own tools (an embedding host) apply them there too. Older servers omit this field.",
+        ),
+    ] = None
     enforce_residency: Annotated[ResidencyRequirement | None, Field(alias="enforceResidency")] = (
         None
     )
@@ -14481,6 +14611,8 @@ class ServerNotification(
         | HookCompletedServerNotification
         | TurnDiffUpdatedServerNotification
         | TurnPlanUpdatedServerNotification
+        | TurnModelInputImagesServerNotification
+        | TurnModelRequestStartedServerNotification
         | ItemStartedServerNotification
         | ItemAutoApprovalReviewStartedServerNotification
         | ItemAutoApprovalReviewCompletedServerNotification
@@ -14571,6 +14703,8 @@ class ServerNotification(
         | HookCompletedServerNotification
         | TurnDiffUpdatedServerNotification
         | TurnPlanUpdatedServerNotification
+        | TurnModelInputImagesServerNotification
+        | TurnModelRequestStartedServerNotification
         | ItemStartedServerNotification
         | ItemAutoApprovalReviewStartedServerNotification
         | ItemAutoApprovalReviewCompletedServerNotification

@@ -39,6 +39,8 @@ from .v2_all import McpServerEventStreamNotification
 from .v2_all import McpServerOauthLoginCompletedNotification
 from .v2_all import McpServerStatusUpdatedNotification
 from .v2_all import McpToolCallProgressNotification
+from .v2_all import ModelInputImagesNotification
+from .v2_all import ModelRequestStartedNotification
 from .v2_all import ModelReroutedNotification
 from .v2_all import ModelSafetyBufferingUpdatedNotification
 from .v2_all import ModelVerificationNotification
@@ -126,6 +128,8 @@ KnownNotificationPayload: TypeAlias = (
     | McpServerOauthLoginCompletedNotification
     | McpServerStatusUpdatedNotification
     | McpToolCallProgressNotification
+    | ModelInputImagesNotification
+    | ModelRequestStartedNotification
     | ModelReroutedNotification
     | ModelSafetyBufferingUpdatedNotification
     | ModelVerificationNotification
@@ -263,6 +267,8 @@ NOTIFICATION_MODELS: dict[str, type[KnownNotificationPayload]] = {
     "thread/unarchived": ThreadUnarchivedNotification,
     "turn/completed": TurnCompletedNotification,
     "turn/diff/updated": TurnDiffUpdatedNotification,
+    "turn/modelInputImages": ModelInputImagesNotification,
+    "turn/modelRequestStarted": ModelRequestStartedNotification,
     "turn/moderationMetadata": TurnModerationMetadataNotification,
     "turn/plan/updated": TurnPlanUpdatedNotification,
     "turn/started": TurnStartedNotification,
@@ -286,6 +292,8 @@ DIRECT_TURN_ID_NOTIFICATION_TYPES: tuple[type[BaseModel], ...] = (
     ItemGuardianApprovalReviewStartedNotification,
     ItemStartedNotification,
     McpToolCallProgressNotification,
+    ModelInputImagesNotification,
+    ModelRequestStartedNotification,
     ModelReroutedNotification,
     ModelSafetyBufferingUpdatedNotification,
     ModelVerificationNotification,
