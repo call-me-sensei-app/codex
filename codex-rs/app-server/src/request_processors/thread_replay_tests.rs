@@ -59,6 +59,7 @@ async fn stalled_replay_can_be_replaced_or_unsubscribed() -> Result<()> {
             .send_request_to_connections(
                 Some(&[]),
                 ServerRequestPayload::DynamicToolCall(DynamicToolCallParams {
+                    model_step: None,
                     supported_result_format: Some(
                         codex_app_server_protocol::DynamicToolResultFormat::StructuredContent,
                     ),

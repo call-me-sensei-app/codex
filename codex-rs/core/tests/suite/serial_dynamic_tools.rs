@@ -50,6 +50,7 @@ async fn start(server: &wiremock::MockServer, serial: Vec<String>) -> Result<Tes
         .thread_manager
         .start_thread(StartThreadOptions {
             dynamic_tools: vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+                output_schema: None,
                 name: "lookup".to_string(),
                 description: "Look up a value by key.".to_string(),
                 input_schema: serde_json::json!({

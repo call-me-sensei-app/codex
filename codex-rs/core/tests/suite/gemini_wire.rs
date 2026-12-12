@@ -128,6 +128,7 @@ async fn tool_thread(mut test: TestCodex) -> Result<TestCodex> {
         .thread_manager
         .start_thread(StartThreadOptions {
             dynamic_tools: vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+                output_schema: None,
                 name: "lookup".to_string(),
                 description: "Look up a record by ID.".to_string(),
                 input_schema: json!({
