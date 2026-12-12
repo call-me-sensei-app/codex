@@ -94,6 +94,7 @@ async fn code_mode_test_with(
             .into_iter()
             .map(|(name, description)| {
                 DynamicToolSpec::Function(DynamicToolFunctionSpec {
+                    output_schema: None,
                     name: name.to_string(),
                     description: description.to_string(),
                     input_schema: serde_json::json!({
@@ -109,6 +110,7 @@ async fn code_mode_test_with(
                 description: "More tools.".to_string(),
                 tools: vec![DynamicToolNamespaceTool::Function(
                     DynamicToolFunctionSpec {
+                        output_schema: None,
                         name: "job_status".to_string(),
                         description: "Waits until a job finishes, then reports.".to_string(),
                         input_schema: serde_json::json!({

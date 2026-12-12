@@ -58,6 +58,7 @@ async fn code_mode_test(server: &wiremock::MockServer) -> Result<TestCodex> {
                 .into_iter()
                 .map(|name| {
                     DynamicToolSpec::Function(DynamicToolFunctionSpec {
+                        output_schema: None,
                         name: name.to_string(),
                         description: format!("The {name} tool."),
                         input_schema: serde_json::json!({

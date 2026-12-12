@@ -257,7 +257,6 @@ async fn a_server_advised_retry_notice_carries_its_wait() {
     let advice = RetryAfter::from_delay(Duration::from_secs(576)).expect("retry deadline");
     let retry = handle_response_stream_error(
         &mut retry_state,
-        /*max_retries*/ 5,
         CodexErr::InternalServerError.with_retry_after(advice),
         &mut client_session,
         &session,

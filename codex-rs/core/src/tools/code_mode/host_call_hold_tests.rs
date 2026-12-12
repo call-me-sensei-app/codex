@@ -14,6 +14,7 @@ const YIELD: Duration = Duration::from_millis(2000);
 
 fn function(name: &str) -> DynamicToolFunctionSpec {
     DynamicToolFunctionSpec {
+        output_schema: None,
         name: name.to_string(),
         description: String::new(),
         input_schema: serde_json::json!({"type": "object"}),

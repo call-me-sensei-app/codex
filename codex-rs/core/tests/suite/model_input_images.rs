@@ -92,6 +92,7 @@ async fn with_render_tool(base_test: TestCodex) -> Result<TestCodex> {
         .thread_manager
         .start_thread(StartThreadOptions {
             dynamic_tools: vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+                output_schema: None,
                 name: "render_view".to_string(),
                 description: "Renders the viewport and returns the picture.".to_string(),
                 input_schema: serde_json::json!({

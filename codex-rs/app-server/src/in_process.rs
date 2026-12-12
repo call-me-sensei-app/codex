@@ -1226,6 +1226,8 @@ mod tests {
     #[test]
     fn guaranteed_delivery_helpers_cover_required_server_notifications() {
         let error = ServerNotification::Error(ErrorNotification {
+            retry_delay_ms: None,
+            retry_wait_kind: None,
             thread_id: "thread-1".to_string(),
             turn_id: "turn-1".to_string(),
             will_retry: false,

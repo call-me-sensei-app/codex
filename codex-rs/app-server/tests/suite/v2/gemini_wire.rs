@@ -148,6 +148,7 @@ async fn app_server_runs_a_tool_calling_turn_on_the_gemini_wire() -> Result<()> 
     let thread_request = mcp
         .send_thread_start_request_with_auto_env(ThreadStartParams {
             dynamic_tools: Some(vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+                output_schema: None,
                 name: "get_scene".to_string(),
                 description: "Reads the Blender scene.".to_string(),
                 input_schema: json!({

@@ -285,6 +285,7 @@ fn running_cell_id(body: &Value) -> Option<String> {
 
 fn dynamic_tools(case: &Case) -> Vec<DynamicToolSpec> {
     let function = |name: &str| DynamicToolFunctionSpec {
+        output_schema: None,
         name: name.to_string(),
         description: format!("Replayed tool {name}."),
         input_schema: serde_json::json!({ "type": "object" }),
