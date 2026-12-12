@@ -107,7 +107,7 @@ fn overload_missing_model_and_long_prompts() {
     ));
     assert!(matches!(
         map_http_error(http(404, google(404, "NOT_FOUND", "models/gemini-9 is not found", json!([])))),
-        ApiError::ModelNotFound { message, status: Some(StatusCode::NOT_FOUND) } if message.contains("gemini-9")
+        ApiError::ModelNotFound { message, status: Some(StatusCode::NOT_FOUND), subreason: None } if message.contains("gemini-9")
     ));
     assert!(matches!(
         map_http_error(http(

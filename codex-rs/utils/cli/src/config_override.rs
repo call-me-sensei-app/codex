@@ -296,6 +296,27 @@ mod tests {
     }
 
     #[test]
+    fn angelo_launch_fields_are_recognized_and_provider_names_stay_private() {
+        let mut overrides = CliConfigOverrides {
+            raw_overrides: [
+                "code_mode_forward_dynamic_tool_images=['view']",
+                "code_mode_hold_dynamic_tools=['ask']",
+                "serial_dynamic_tools=['edit']",
+                "model_providers.studio.capabilities.request_compression='zstd'",
+            ]
+            .map(String::from)
+            .into(),
+        };
+        let keys = overrides.legacy_keys().expect("Angelo launch settings");
+        assert_eq!(keys.len(), 4);
+        assert!(keys.contains("model_providers.*.capabilities.request_compression"));
+        overrides
+            .raw_overrides
+            .push("model_providers.studio.capabilities.request_compress=true".into());
+        assert!(overrides.legacy_keys().is_err());
+    }
+
+    #[test]
     fn malformed_overrides_do_not_hide_unknown_fields() {
         let overrides = CliConfigOverrides {
             raw_overrides: vec!["missing-equals".into(), "future_setting=true".into()],

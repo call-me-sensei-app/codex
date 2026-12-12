@@ -1,6 +1,7 @@
 //! Frozen field names from the config schema, including serde aliases, flattened maps,
 //! and accepted fields omitted from the schema. Do not regenerate with new config fields.
-//! The last addition preserves per-launch revocation of MCP helper environment grants.
+//! Angelo keeps its four pre-existing launch fields in this list so older clients retain their settings.
+//! The last upstream addition preserves per-launch revocation of MCP helper environment grants.
 //! `*` matches one map key. `**` denotes an opaque user payload.
 
 pub(super) fn fields(path: &str) -> &'static str {
@@ -9,6 +10,7 @@ pub(super) fn fields(path: &str) -> &'static str {
             "agents allow_login_shell allow_symlinked_codex_home analytics approval_policy approvals_reviewer
             apps apps_mcp_product_sku audio auto_review background_terminal_max_timeout browser_use
             chatgpt_base_url check_for_update_on_startup cli_auth_credentials_store cloud code_mode
+            code_mode_forward_dynamic_tool_images code_mode_hold_dynamic_tools
             compact_prompt computer_use daybreak default_permissions desktop developer_instructions
             disable_paste_burst experimental_compact_prompt_file experimental_realtime_start_instructions
             experimental_realtime_webrtc_call_base_url experimental_realtime_ws_backend_prompt
@@ -27,7 +29,7 @@ pub(super) fn fields(path: &str) -> &'static str {
             permissions personality plan_mode_reasoning_effort plugins profile profiles
             project_doc_fallback_filenames project_doc_max_bytes project_root_markers projects realtime
             responses responses_api_metadata review_model rollout_trace sandbox_mode sandbox_workspace_write
-            service_tier shell_environment_policy show_raw_agent_reasoning skills sqlite_home
+            serial_dynamic_tools service_tier shell_environment_policy show_raw_agent_reasoning skills sqlite_home
             suppress_unstable_features_warning thread_unload_delay_secs tool_output_token_limit tool_suggest
             tools tui web_search windows",
         ),
@@ -247,7 +249,7 @@ pub(super) fn fields(path: &str) -> &'static str {
         "model_providers.*.aws" => "auth_refresh credential_export profile region",
         "model_providers.*.aws.auth_refresh" | "model_providers.*.aws.credential_export"
         | "model_providers.*.gateway_oauth.credential_export" => "args command timeout_ms",
-        "model_providers.*.capabilities" => "cyber_access_programs external_web_access remote_compaction",
+        "model_providers.*.capabilities" => "cyber_access_programs external_web_access remote_compaction request_compression",
         "model_providers.*.gateway_oauth" => "authorization_url client_id credential_export credentials_store delivery device_authorization_url
             redirect_port resource scopes token_url",
         "model_providers.*.gateway_oauth.delivery" => "kind name scheme",
