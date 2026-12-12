@@ -63,6 +63,7 @@ use futures::future::Shared;
 use std::path::PathBuf;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use tracing::instrument;
 
@@ -437,6 +438,9 @@ pub struct TurnContext {
     pub(crate) turn_metadata_state: Arc<TurnMetadataState>,
     pub(crate) extension_data: Arc<codex_extension_api::ExtensionData>,
     pub(crate) turn_timing_state: Arc<TurnTimingState>,
+    /// Angelo fork: how many model requests this turn has sent (`StepContext::begin_model_request`).
+    /// Shared by a same-turn model switch (`with_model`), fresh for every other turn.
+    pub(crate) model_requests: Arc<AtomicU64>,
     pub(crate) terminal_error: Arc<Mutex<Option<ErrorEvent>>>,
     pub(super) retained_prompts: Arc<std::sync::OnceLock<crate::elicitation::Pause>>,
     /// Shares the session-owned store; session approvals remain live across turns.
@@ -540,6 +544,7 @@ impl TurnContext {
             turn_metadata_state,
             extension_data,
             turn_timing_state: Arc::new(TurnTimingState::default()),
+            model_requests: Arc::default(),
             terminal_error: Arc::new(Mutex::new(None)),
             retained_prompts: Arc::default(),
             session_grants: Arc::clone(&self.session_grants),
@@ -1012,6 +1017,7 @@ impl TurnContext {
             turn_metadata_state: self.turn_metadata_state.clone(),
             extension_data: Arc::clone(&self.extension_data),
             turn_timing_state: Arc::clone(&self.turn_timing_state),
+            model_requests: Arc::clone(&self.model_requests),
             terminal_error: Arc::clone(&self.terminal_error),
             retained_prompts: Arc::clone(&self.retained_prompts),
             session_grants: Arc::clone(&self.session_grants),
@@ -1315,6 +1321,7 @@ impl Session {
             turn_metadata_state,
             extension_data,
             turn_timing_state: Arc::new(TurnTimingState::default()),
+            model_requests: Arc::default(),
             terminal_error: Arc::new(Mutex::new(None)),
             retained_prompts: Arc::default(),
             session_grants,

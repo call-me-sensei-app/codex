@@ -7227,6 +7227,7 @@ async fn embedded_server_dispatches_only_its_own_dynamic_tools() -> Result<()> {
                         namespace: Some(namespace.to_string()),
                         tool: "list_threads".to_string(),
                         arguments: serde_json::json!({}),
+                        model_step: None,
                     },
                 },
             )),
@@ -7377,6 +7378,7 @@ async fn check_dynamic_tool_requests(
                         namespace: namespace.map(str::to_string),
                         tool: "list_threads".to_string(),
                         arguments: serde_json::json!({}),
+                        model_step: None,
                     },
                 },
             )),
@@ -7398,6 +7400,7 @@ async fn check_dynamic_tool_requests(
                     namespace: Some("codex_tui".to_string()),
                     tool: "list_threads".to_string(),
                     arguments: serde_json::json!({}),
+                    model_step: None,
                 },
             },
         )),
@@ -7460,6 +7463,7 @@ async fn check_dynamic_tool_requests(
                     namespace: Some("codex_tui".to_string()),
                     tool: "set_thread_title".to_string(),
                     arguments: serde_json::json!({"threadId": thread_id, "title": "Renamed"}),
+                    model_step: None,
                 },
             },
         )),
@@ -7495,6 +7499,7 @@ async fn check_dynamic_tool_requests(
                         namespace: Some("codex_tui".to_string()),
                         tool: tool.to_string(),
                         arguments: serde_json::json!({}),
+                        model_step: None,
                     },
                 },
             )),
@@ -7578,6 +7583,7 @@ async fn check_dynamic_tool_requests(
                 "prompt": "Check <main> & report",
                 "title": "Unavailable name"
             }),
+            model_step: None,
         },
     );
     let registration =
@@ -7719,6 +7725,7 @@ async fn check_dynamic_tool_requests(
                 "threadId": created_thread_id,
                 "prompt": "Follow <up> & report"
             }),
+            model_step: None,
         },
     );
     let AppEvent::DynamicToolThreadStarted {
@@ -8284,6 +8291,7 @@ async fn remote_legacy_history_start_negotiates_once_for_resume_and_fork() -> Re
                 "targets": [{"threadId": legacy_thread_id}],
                 "timeoutMs": 0
             }),
+            model_step: None,
         },
         codex_app_server_protocol::ThreadStartParams::default(),
         app.config.features.get().clone(),

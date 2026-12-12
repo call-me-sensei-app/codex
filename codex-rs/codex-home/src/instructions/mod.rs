@@ -12,6 +12,18 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 const DEFAULT_AGENTS_MD_FILENAME: &str = "AGENTS.md";
 const LOCAL_AGENTS_MD_FILENAME: &str = "AGENTS.override.md";
 
+/// Angelo fork: supplies no global user instructions. A process running with `--ignore-user-config` uses it, so
+/// the person's `$CODEX_HOME/AGENTS.md` and `AGENTS.override.md` never reach its threads (their instructions reach
+/// the host through the host's own rules).
+#[derive(Debug, Default)]
+pub struct NoUserInstructionsProvider;
+
+impl UserInstructionsProvider for NoUserInstructionsProvider {
+    fn load_user_instructions(&self) -> LoadInstructionsFuture<'_> {
+        Box::pin(async { LoadedUserInstructions::default() })
+    }
+}
+
 /// Loads user instructions from a Codex home directory.
 #[derive(Clone, Debug)]
 pub struct CodexHomeUserInstructionsProvider {

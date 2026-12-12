@@ -713,6 +713,7 @@ async fn turn_start_jsonrpc_span_parents_core_turn_spans() -> Result<()> {
                     collaboration_mode: None,
                     multi_agent_mode: None,
                     cyber_access_program: None,
+                    prompt_cache_ttl: None,
                 },
             },
             Some(remote_trace),

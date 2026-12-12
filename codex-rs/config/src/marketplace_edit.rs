@@ -30,6 +30,7 @@ pub fn record_user_marketplace(
     marketplace_name: &str,
     update: &MarketplaceConfigUpdate<'_>,
 ) -> std::io::Result<()> {
+    crate::ensure_user_config_writable()?;
     let config_path = codex_home.join(CONFIG_TOML_FILE);
     let mut doc = read_or_create_document(&config_path)?;
     upsert_marketplace(&mut doc, marketplace_name, update);
@@ -46,6 +47,7 @@ pub fn remove_user_marketplace_config(
     codex_home: &Path,
     marketplace_name: &str,
 ) -> std::io::Result<RemoveMarketplaceConfigOutcome> {
+    crate::ensure_user_config_writable()?;
     let config_path = codex_home.join(CONFIG_TOML_FILE);
     let mut doc = match fs::read_to_string(&config_path) {
         Ok(raw) => raw

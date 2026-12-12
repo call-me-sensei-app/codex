@@ -880,9 +880,13 @@ impl ModelClient {
 
     // ChatGPT derives cache affinity from the Responses session-id header. Keep the
     // actual session identity in turn metadata, hooks, and history/notes requests.
+    // A root thread's custom prompt-cache key routes it too: the body key alone does
+    // not reach a warm cache there (ANGELO.md).
     fn responses_session_id(&self, metadata: &CodexResponsesMetadata) -> String {
         if self.state.session_source.is_non_root_agent() {
             metadata.session_id.clone()
+        } else if let PromptCacheKey::Custom(key) = &self.prompt_cache_key_policy {
+            key.clone()
         } else {
             self.session_derived_cache_key(metadata)
         }
@@ -2269,8 +2273,12 @@ impl ModelClientSession {
 impl ResponsesHttpExecutor<'_> {
     fn responses_request_compression(&self, auth: Option<&CodexAuth>) -> Compression {
         if self.client.state.enable_request_compression
-            && auth.is_some_and(CodexAuth::uses_codex_backend)
-            && self.client.state.provider.info().is_openai()
+            && self
+                .client
+                .state
+                .provider
+                .info()
+                .compresses_responses_requests(auth.is_some_and(CodexAuth::uses_codex_backend))
         {
             Compression::Zstd
         } else {
@@ -2446,29 +2454,52 @@ impl ResponsesHttpExecutor<'_> {
                 }
                 request.input = input;
             }
-            let client = ApiResponsesClient::new(
-                transport,
-                with_default_stream_exclusions(client_setup.api_provider),
-                client_setup.api_auth,
-            )
-            .with_telemetry(Some(request_telemetry), Some(sse_telemetry));
             options.tool_results = self.client.sampling_result_bodies(
                 responses_metadata,
                 result_body_destination.as_ref(),
                 &request.input,
             );
             let http_completed = turn_state.http.start_request();
-            let stream_result = client
-                .stream_request_with_observer(request, options, |wire| {
-                    inference_trace_attempt.record_started(
-                        wire.clone(),
-                        self.client
-                            .prepared_prompt_for_trace(&inference_trace_attempt, prompt),
-                        history_ids,
-                        || Ok(None),
-                    );
-                })
-                .await;
+            let stream_result = match self.client.state.provider.info().wire_api {
+                WireApi::Responses => {
+                    ApiResponsesClient::new(
+                        transport,
+                        with_default_stream_exclusions(client_setup.api_provider),
+                        client_setup.api_auth,
+                    )
+                    .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
+                    .stream_request_with_observer(request, options, |wire| {
+                        inference_trace_attempt.record_started(
+                            wire.clone(),
+                            self.client
+                                .prepared_prompt_for_trace(&inference_trace_attempt, prompt),
+                            history_ids,
+                            || Ok(None),
+                        );
+                    })
+                    .await
+                }
+                // Angelo fork: the same request, sent through Google's native Gemini API. The trace
+                // records the Gemini JSON actually sent, as it records the Responses JSON above.
+                WireApi::Gemini => {
+                    codex_api::GeminiClient::new(
+                        transport,
+                        client_setup.api_provider,
+                        client_setup.api_auth,
+                    )
+                    .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
+                    .stream_request_with_observer(request, options, |wire| {
+                        inference_trace_attempt.record_started(
+                            wire.clone(),
+                            self.client
+                                .prepared_prompt_for_trace(&inference_trace_attempt, prompt),
+                            history_ids,
+                            || Ok(None),
+                        );
+                    })
+                    .await
+                }
+            };
 
             match stream_result {
                 Ok(stream) => {
@@ -3081,8 +3112,10 @@ impl ModelClientSession {
     ) -> Result<OpenedModelResponse> {
         let wire_api = self.client.state.provider.info().wire_api;
         match wire_api {
-            WireApi::Responses => {
-                if let Some(generation) = self.client.active_websocket_generation() {
+            WireApi::Responses | WireApi::Gemini => {
+                if wire_api == WireApi::Responses
+                    && let Some(generation) = self.client.active_websocket_generation()
+                {
                     if self.websocket_generation != generation {
                         self.websocket_session.reset(Some("other"));
                         self.websocket_generation = generation;

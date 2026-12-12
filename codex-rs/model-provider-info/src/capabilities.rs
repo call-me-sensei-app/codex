@@ -23,6 +23,8 @@ pub struct ModelProviderCapabilities {
     #[serde(skip)]
     #[schemars(skip)]
     pub tool_search_fallback: bool,
+    /// Request-body compression the provider's endpoint decodes; omission preserves provider defaults.
+    pub request_compression: Option<RequestCompressionSupport>,
 }
 
 /// Remote context-compaction protocols supported by a model provider.
@@ -33,4 +35,14 @@ pub enum RemoteCompactionSupport {
     Unsupported,
     /// Send `compaction_trigger` items over the Responses endpoint.
     V2,
+}
+
+/// Request-body encodings a model provider's endpoint decodes.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestCompressionSupport {
+    /// Send request bodies uncompressed.
+    Unsupported,
+    /// Send Responses request bodies zstd-compressed (`Content-Encoding: zstd`).
+    Zstd,
 }

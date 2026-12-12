@@ -145,6 +145,8 @@ async fn cyber_policy_response_emits_typed_error_notification_v2() -> Result<()>
             will_retry: false,
             thread_id: thread.id,
             turn_id: turn_start.turn.id,
+            retry_delay_ms: None,
+            retry_wait_kind: None,
         }
     );
 

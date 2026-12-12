@@ -146,6 +146,7 @@ pub enum RolloutRecorderParams {
         initial_window_id: Option<codex_protocol::ContextWindowId>,
         image_mode: RolloutImageMode,
         git_info: RolloutGitInfo,
+        cache_affinity_key: Option<String>,
     },
     Resume {
         path: PathBuf,
@@ -265,6 +266,7 @@ impl RolloutRecorderParams {
             initial_window_id: None,
             image_mode: RolloutImageMode::Inline,
             git_info: RolloutGitInfo::CollectOnWrite,
+            cache_affinity_key: None,
         }
     }
 
@@ -418,6 +420,18 @@ impl RolloutRecorderParams {
         } = &mut self
         {
             *window_id = Some(initial_window_id);
+        }
+        self
+    }
+
+    /// Persist a client-supplied prompt-cache routing key in the session metadata.
+    pub fn with_cache_affinity_key(mut self, cache_affinity_key: Option<String>) -> Self {
+        if let Self::Create {
+            cache_affinity_key: key,
+            ..
+        } = &mut self
+        {
+            *key = cache_affinity_key;
         }
         self
     }
@@ -979,6 +993,7 @@ impl RolloutRecorder {
                 initial_window_id,
                 image_mode,
                 git_info,
+                cache_affinity_key,
             } => {
                 let (path, started_at) =
                     precompute_new_rollout_path(config, conversation_id, rollout_id_override)?;
@@ -1026,6 +1041,7 @@ impl RolloutRecorder {
                     subagent_history_start_ordinal,
                     multi_agent_version,
                     context_window: initial_window_id.map(SessionContextWindow::new),
+                    cache_affinity_key,
                 };
 
                 let image_owner = (image_mode == RolloutImageMode::BlobReferences

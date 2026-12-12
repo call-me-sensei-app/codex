@@ -79,6 +79,7 @@ mod fs;
 mod gateway_oauth;
 #[path = "gcp_setup_tests.rs"]
 mod gcp_setup;
+mod gemini_wire;
 mod git_attribution;
 mod guardian_v2;
 mod history_notes_extension;
@@ -103,6 +104,7 @@ mod memory_read;
 mod memory_reset;
 mod misalignment_policy;
 mod model_auto_review;
+mod model_input_images;
 mod model_list;
 mod model_list_requirements_tests;
 mod model_provider_capabilities_read;
@@ -110,6 +112,7 @@ mod model_provider_config_tests;
 #[path = "model_provider_enforcement_tests.rs"]
 mod model_provider_enforcement;
 mod model_provider_list_tests;
+mod model_request_started;
 mod multi_agent_v2_developer_instructions;
 mod otel;
 mod output_schema;
@@ -155,6 +158,8 @@ mod sleep;
 mod sqlite_recovery;
 mod thread_archive;
 mod thread_attachments;
+#[path = "thread_cache_affinity_key_tests.rs"]
+mod thread_cache_affinity_key;
 mod thread_delete;
 mod thread_environments;
 mod thread_fork;

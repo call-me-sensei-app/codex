@@ -38,6 +38,8 @@ use codex_app_server_protocol::McpServerElicitationRequestParams;
 use codex_app_server_protocol::McpServerElicitationRequestResponse;
 use codex_app_server_protocol::McpServerStartupState;
 use codex_app_server_protocol::McpServerStatusUpdatedNotification;
+use codex_app_server_protocol::ModelInputImagesNotification;
+use codex_app_server_protocol::ModelRequestStartedNotification;
 use codex_app_server_protocol::ModelReroutedNotification;
 use codex_app_server_protocol::ModelSafetyBufferingUpdatedNotification;
 use codex_app_server_protocol::ModelVerificationNotification;
@@ -426,6 +428,27 @@ pub(crate) async fn apply_bespoke_event_handling(
             };
             outgoing
                 .send_server_notification(ServerNotification::ModelVerification(notification))
+                .await;
+        }
+        EventMsg::ModelInputImages(event) => {
+            let notification = ModelInputImagesNotification {
+                thread_id: conversation_id.to_string(),
+                turn_id: event_turn_id.clone(),
+                response_id: event.response_id,
+                images: event.images.into_iter().map(Into::into).collect(),
+            };
+            outgoing
+                .send_server_notification(ServerNotification::ModelInputImages(notification))
+                .await;
+        }
+        EventMsg::ModelRequestStarted(event) => {
+            let notification = ModelRequestStartedNotification {
+                thread_id: conversation_id.to_string(),
+                turn_id: event_turn_id.clone(),
+                request: event.request,
+            };
+            outgoing
+                .send_server_notification(ServerNotification::ModelRequestStarted(notification))
                 .await;
         }
         EventMsg::TurnModerationMetadata(event) => {
@@ -1089,6 +1112,8 @@ pub(crate) async fn apply_bespoke_event_handling(
                     will_retry: true,
                     thread_id: conversation_id.to_string(),
                     turn_id: event_turn_id.clone(),
+                    retry_delay_ms: ev.retry_delay_ms,
+                    retry_wait_kind: ev.retry_wait_kind.map(Into::into),
                 }))
                 .await;
         }
@@ -1115,6 +1140,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                     namespace: item.namespace.clone(),
                     tool: item.tool.clone(),
                     arguments: item.arguments.clone(),
+                    model_step: item.model_step.clone().map(Into::into),
                 }),
                 _ => None,
             };
@@ -1728,6 +1754,8 @@ async fn handle_error_notification(
             will_retry: false,
             thread_id: conversation_id.to_string(),
             turn_id: event_turn_id.to_string(),
+            retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
     )
     .await;
@@ -3479,6 +3507,7 @@ mod tests {
                         success: None,
                         error: None,
                         duration: None,
+                        model_step: None,
                     }),
                     started_at_ms: 42,
                 }),
@@ -3515,6 +3544,7 @@ mod tests {
                 namespace: Some("apps".to_string()),
                 tool: "lookup".to_string(),
                 arguments: json!({"id": "123"}),
+                model_step: None,
             }
         );
         Ok(())

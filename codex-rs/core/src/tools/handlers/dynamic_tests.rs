@@ -41,6 +41,7 @@ async fn response_cancel_race_completes_once() {
                 "call-1".to_string(),
                 ToolName::plain("gate"),
                 json!({}),
+                /*model_step*/ None,
                 cancellation,
             )
             .await

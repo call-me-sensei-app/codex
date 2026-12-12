@@ -2849,6 +2849,11 @@ impl Session {
     }
 
     pub(crate) async fn reload_user_config_layer(&self) {
+        // Angelo fork: under --ignore-user-config the user layer stays empty; re-reading its file here would bring
+        // the person's whole config.toml into a running session.
+        if codex_config::user_config_ignored() {
+            return;
+        }
         // Refresh layer-backed runtime state for an existing session, including enabled plugin,
         // skill, hook, and MCP feature state. Other feature gates and legacy notify settings
         // remain session-static.
@@ -5329,7 +5334,9 @@ impl Session {
             executor_hook_sources,
             mcp,
             tool_router,
+            dynamic_tools,
             loaded_agents_md,
+            model_request: std::sync::OnceLock::new(),
         });
         if let Some(id) = preparation_id {
             step.extension_data.insert(PreparationId(id));
@@ -6159,6 +6166,11 @@ impl Session {
         true
     }
 
+    /// The history's version, bumped whenever history is rewritten (compaction, rollback).
+    pub(crate) async fn history_version(&self) -> u64 {
+        self.state.lock().await.history.history_version()
+    }
+
     pub(crate) async fn clone_history(&self) -> ContextManager {
         let state = self.state.lock().await;
         state.clone_history()
@@ -6892,11 +6904,14 @@ impl Session {
         Ok(())
     }
 
+    /// `retry`: the wait before the request is sent again and what it is for, when this notice
+    /// announces a scheduled retry (Angelo fork).
     pub(crate) async fn notify_stream_error(
         &self,
         turn_context: &TurnContext,
         message: impl Into<String>,
         codex_error: CodexErr,
+        retry: Option<(std::time::Duration, codex_protocol::protocol::RetryWaitKind)>,
     ) {
         let additional_details = codex_error.to_string();
         let codex_error_info = CodexErrorInfo::ResponseStreamDisconnected {
@@ -6906,6 +6921,9 @@ impl Session {
             message: message.into(),
             codex_error_info: Some(codex_error_info),
             additional_details: Some(additional_details),
+            retry_delay_ms: retry
+                .map(|(delay, _)| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX)),
+            retry_wait_kind: retry.map(|(_, kind)| kind),
         });
         self.send_event(turn_context, event).await;
     }
