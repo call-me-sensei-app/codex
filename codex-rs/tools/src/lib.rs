@@ -47,6 +47,7 @@ pub use goal_spec::create_update_goal_tool;
 pub use image_detail::can_request_original_image_detail;
 pub use image_detail::normalize_output_image_detail;
 pub use image_detail::sanitize_original_image_detail;
+pub use image_detail::sanitized_original_image_detail;
 pub use indirect_namespace_prefixes::IndirectNamespacePrefixConflict;
 pub use indirect_namespace_prefixes::IndirectNamespacePrefixes;
 pub use json_schema::AdditionalProperties;

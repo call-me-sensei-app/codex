@@ -868,3 +868,196 @@ async fn async_auth_provider_rejects_sync_resolution_and_authenticates_requests(
     );
     Ok(())
 }
+
+/// Angelo fork: every HTTP streaming wire bounds the wait for a response to start by the provider's stream idle
+/// limit, with the retryable error an idle stream returns (on virtual time: the real 360 s limit).
+#[tokio::test(start_paused = true)]
+async fn a_responses_stream_that_never_starts_times_out() {
+    #[derive(Clone)]
+    struct NeverAnswers;
+    impl HttpTransport for NeverAnswers {
+        async fn execute(&self, _req: Request) -> Result<Response, TransportError> {
+            Err(TransportError::Build("unused".to_string()))
+        }
+        async fn stream(&self, _req: Request) -> Result<StreamResponse, TransportError> {
+            futures::future::pending().await
+        }
+    }
+    let mut provider = provider("openai");
+    provider.stream_idle_timeout = Duration::from_secs(360);
+    let client = ResponsesClient::new(NeverAnswers, provider, Arc::new(NoAuth));
+    let started = tokio::time::Instant::now();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(3600),
+        client.stream(
+            serde_json::json!({ "echo": true }),
+            HeaderMap::new(),
+            Compression::None,
+            /*turn_state*/ None,
+        ),
+    )
+    .await;
+    let Ok(result) = outcome else {
+        panic!("the request waited an hour for a response that never started");
+    };
+    let error = result.err().expect("a response that never starts fails");
+    assert!(
+        matches!(&error, ApiError::Stream(message) if message.contains("no response")),
+        "{error:?}"
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(360) && waited < Duration::from_secs(361),
+        "{waited:?}"
+    );
+}
+
+fn retrying_provider(idle: Duration) -> Provider {
+    let mut provider = provider("openai");
+    provider.stream_idle_timeout = idle;
+    provider.retry = codex_api::RetryConfig {
+        max_attempts: 4,
+        base_delay: Duration::from_millis(200),
+        retry_429: false,
+        retry_5xx: true,
+        retry_transport: true,
+    };
+    provider
+}
+
+/// Angelo fork: the wait for a response to start is bounded per attempt, so a server's Retry-After longer
+/// than the stream idle limit is honoured between attempts, never cut short as "no response".
+#[tokio::test(start_paused = true)]
+async fn a_retry_after_longer_than_the_idle_limit_is_honoured() {
+    #[derive(Clone)]
+    struct BusyThenAnswers(Arc<Mutex<u32>>);
+    impl HttpTransport for BusyThenAnswers {
+        async fn execute(&self, _req: Request) -> Result<Response, TransportError> {
+            Err(TransportError::Build("unused".to_string()))
+        }
+        async fn stream(&self, _req: Request) -> Result<StreamResponse, TransportError> {
+            let mut attempts = self.0.lock().expect("lock");
+            *attempts += 1;
+            if *attempts == 1 {
+                return Err(TransportError::Http {
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    url: None,
+                    headers: None,
+                    body: None,
+                    retry_after: codex_http_client::RetryAfter::from_delay(Duration::from_secs(
+                        400,
+                    )),
+                });
+            }
+            Ok(StreamResponse {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                bytes: Box::pin(futures::stream::empty()),
+            })
+        }
+    }
+    let attempts = Arc::new(Mutex::new(0));
+    let client = ResponsesClient::new(
+        BusyThenAnswers(Arc::clone(&attempts)),
+        retrying_provider(Duration::from_secs(300)),
+        Arc::new(NoAuth),
+    );
+    let started = tokio::time::Instant::now();
+    let result = client
+        .stream(
+            serde_json::json!({ "echo": true }),
+            HeaderMap::new(),
+            Compression::None,
+            /*turn_state*/ None,
+        )
+        .await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert_eq!(*attempts.lock().expect("lock"), 2);
+    assert!(
+        started.elapsed() >= Duration::from_secs(400),
+        "the server's 400 s were waited out"
+    );
+}
+
+/// Angelo fork: attempts that fail on their own before the limit (a connection that times out, many times
+/// in a row) keep their own error, never "no response", whatever their total.
+#[tokio::test(start_paused = true)]
+async fn attempts_that_fail_on_their_own_keep_their_error() {
+    #[derive(Clone)]
+    struct ConnectTimesOut;
+    impl HttpTransport for ConnectTimesOut {
+        async fn execute(&self, _req: Request) -> Result<Response, TransportError> {
+            Err(TransportError::Build("unused".to_string()))
+        }
+        async fn stream(&self, _req: Request) -> Result<StreamResponse, TransportError> {
+            tokio::time::sleep(Duration::from_secs(75)).await;
+            Err(TransportError::Timeout)
+        }
+    }
+    let client = ResponsesClient::new(
+        ConnectTimesOut,
+        retrying_provider(Duration::from_secs(300)),
+        Arc::new(NoAuth),
+    );
+    let started = tokio::time::Instant::now();
+    let error = client
+        .stream(
+            serde_json::json!({ "echo": true }),
+            HeaderMap::new(),
+            Compression::None,
+            /*turn_state*/ None,
+        )
+        .await
+        .err()
+        .expect("every attempt fails");
+    assert!(
+        matches!(&error, ApiError::Transport(TransportError::Timeout)),
+        "{error:?}"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(375),
+        "five attempts of 75 s, past the 300 s limit"
+    );
+}
+
+/// Angelo fork: an attempt whose response never starts is sent once, whatever the provider's own request
+/// retries: the request loop never retries it, and the turn's retry (announced) re-sends it instead.
+#[tokio::test(start_paused = true)]
+async fn an_attempt_that_never_answers_is_sent_once() {
+    #[derive(Clone)]
+    struct CountsAndNeverAnswers(Arc<Mutex<u32>>);
+    impl HttpTransport for CountsAndNeverAnswers {
+        async fn execute(&self, _req: Request) -> Result<Response, TransportError> {
+            Err(TransportError::Build("unused".to_string()))
+        }
+        async fn stream(&self, _req: Request) -> Result<StreamResponse, TransportError> {
+            *self.0.lock().expect("lock") += 1;
+            futures::future::pending().await
+        }
+    }
+    let attempts = Arc::new(Mutex::new(0));
+    let client = ResponsesClient::new(
+        CountsAndNeverAnswers(Arc::clone(&attempts)),
+        retrying_provider(Duration::from_secs(300)),
+        Arc::new(NoAuth),
+    );
+    let error = client
+        .stream(
+            serde_json::json!({ "echo": true }),
+            HeaderMap::new(),
+            Compression::None,
+            /*turn_state*/ None,
+        )
+        .await
+        .err()
+        .expect("a response that never starts fails");
+    assert!(
+        matches!(&error, ApiError::Stream(message) if message.contains("no response")),
+        "{error:?}"
+    );
+    assert_eq!(
+        *attempts.lock().expect("lock"),
+        1,
+        "max_attempts 4, sent once"
+    );
+}

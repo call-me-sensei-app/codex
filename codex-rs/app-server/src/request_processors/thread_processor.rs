@@ -408,6 +408,28 @@ fn apply_persisted_permission_profile(
     }
 }
 
+/// Longest `cacheAffinityKey`; Codex's own derived cache keys stay within it.
+const CACHE_AFFINITY_KEY_MAX_LEN: usize = 64;
+
+/// The prompt-cache policy a `cacheAffinityKey` asks for: 1-64 visible ASCII characters.
+fn cache_affinity_key_policy(
+    key: Option<String>,
+) -> Result<Option<PromptCacheKey>, JSONRPCErrorError> {
+    match key {
+        None => Ok(None),
+        Some(key)
+            if key.is_empty()
+                || key.len() > CACHE_AFFINITY_KEY_MAX_LEN
+                || !key.bytes().all(|byte| byte.is_ascii_graphic()) =>
+        {
+            Err(invalid_request(format!(
+                "cacheAffinityKey must be 1-{CACHE_AFFINITY_KEY_MAX_LEN} visible ASCII characters"
+            )))
+        }
+        Some(key) => Ok(Some(PromptCacheKey::Custom(key))),
+    }
+}
+
 fn validate_dynamic_tools(tools: &[DynamicToolSpec]) -> Result<(), String> {
     const DYNAMIC_TOOL_NAME_MAX_LEN: usize = 128;
     const DYNAMIC_TOOL_NAMESPACE_MAX_LEN: usize = 64;
@@ -1364,6 +1386,7 @@ impl ThreadRequestProcessor {
             developer_instructions,
             dynamic_tools,
             selected_capability_roots,
+            cache_affinity_key,
             mock_experimental_field: _mock_experimental_field,
             experimental_raw_events,
             personality,
@@ -1377,6 +1400,7 @@ impl ThreadRequestProcessor {
             daybreak_program_propagation_enrolled,
             environments,
         } = params;
+        let prompt_cache_key = cache_affinity_key_policy(cache_affinity_key)?.unwrap_or_default();
         if matches!(
             history_mode,
             Some(codex_app_server_protocol::ThreadHistoryMode::Paginated)
@@ -1450,6 +1474,7 @@ impl ThreadRequestProcessor {
                 typesafe_overrides,
                 dynamic_tools,
                 selected_capability_roots.unwrap_or_default(),
+                prompt_cache_key,
                 history_mode.map(Into::into),
                 session_start_source,
                 thread_source.map(Into::into),
@@ -1533,6 +1558,7 @@ impl ThreadRequestProcessor {
         typesafe_overrides: ConfigOverrides,
         dynamic_tools: Option<Vec<DynamicToolSpec>>,
         selected_capability_roots: Vec<SelectedCapabilityRoot>,
+        prompt_cache_key: PromptCacheKey,
         history_mode: Option<ThreadHistoryMode>,
         session_start_source: Option<codex_app_server_protocol::ThreadStartSource>,
         thread_source: Option<codex_protocol::protocol::ThreadSource>,
@@ -1570,10 +1596,14 @@ impl ThreadRequestProcessor {
             }
         };
 
+        // Angelo fork: under --ignore-user-config a writable cwd implies no trust, persisted or in memory (as codex
+        // exec refuses --trust with that flag): the trust would be written into the person's config.toml, and the
+        // project's own .codex layers stay disabled.
         if requested_cwd.is_some()
             && config.active_project.trust_level.is_none()
             && !config.config_layer_stack.is_projectless()
             && effective_permissions_trust_project
+            && !codex_config::user_config_ignored()
         {
             let trust_target = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &config.cwd)
                 .await
@@ -1681,6 +1711,7 @@ impl ThreadRequestProcessor {
             thread_extension_init.insert(selected_capability_roots);
         }
         let mut start_options = StartThreadOptions::new(config);
+        start_options.prompt_cache_key = prompt_cache_key;
         let reserved_thread_id = if start_options.config.ephemeral {
             None
         } else {
@@ -4150,6 +4181,9 @@ impl ThreadRequestProcessor {
                 "`permissions` cannot be combined with `sandbox`",
             ));
         }
+        // A key given here replaces the stored one for this session, and is not written back.
+        let prompt_cache_key =
+            cache_affinity_key_policy(params.cache_affinity_key.clone())?.unwrap_or_default();
         let redact_resume_payloads =
             should_redact_thread_resume_payloads(app_server_client_name.as_deref());
 
@@ -4221,6 +4255,7 @@ impl ThreadRequestProcessor {
             personality,
             exclude_turns,
             initial_turns_page,
+            cache_affinity_key: _,
         } = params.clone();
         let include_turns = !exclude_turns;
 
@@ -4585,6 +4620,7 @@ impl ThreadRequestProcessor {
                     ThreadResumeTarget::DaemonRecovery(_) => None,
                 },
                 client_mcp_extensions,
+                prompt_cache_key,
                 ..StartThreadOptions::new(config)
             })
             .await
@@ -5573,7 +5609,9 @@ impl ThreadRequestProcessor {
             thread_source,
             exclude_turns,
             defer_goal_continuation,
+            cache_affinity_key,
         } = params;
+        let prompt_cache_key = cache_affinity_key_policy(cache_affinity_key)?;
         let include_turns = !exclude_turns;
         if attach_to_source {
             if ephemeral || defer_goal_continuation {
@@ -5868,7 +5906,7 @@ impl ThreadRequestProcessor {
             );
         }
         let (inherited_options, inherited_settings) = inherited_fork.unzip();
-        let options = if let Some(options) = inherited_options {
+        let mut options = if let Some(options) = inherited_options {
             *options
         } else {
             // Derive a Config using the same logic as new conversation, honoring overrides if provided.
@@ -5882,6 +5920,9 @@ impl ThreadRequestProcessor {
                 ..StartThreadOptions::new(config)
             }
         };
+        if let Some(prompt_cache_key) = prompt_cache_key {
+            options.prompt_cache_key = prompt_cache_key;
+        }
         let goals_enabled = options.config.features.enabled(Feature::Goals);
 
         let fallback_model_provider = options.config.model_provider_id.clone();

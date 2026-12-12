@@ -1936,6 +1936,8 @@ async fn live_app_server_failed_turn_does_not_duplicate_error_history() {
             will_retry: false,
             thread_id: "thread-1".to_string(),
             turn_id: "turn-1".to_string(),
+            retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
         /*replay_kind*/ None,
     );
@@ -2162,6 +2164,8 @@ async fn live_app_server_stream_recovery_restores_previous_status_header() {
             will_retry: true,
             thread_id: "thread-1".to_string(),
             turn_id: "turn-1".to_string(),
+            retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
         /*replay_kind*/ None,
     );
@@ -2268,6 +2272,8 @@ async fn live_app_server_server_overloaded_error_renders_error() {
                 will_retry: false,
                 thread_id: "thread-1".to_string(),
                 turn_id: "turn-1".to_string(),
+                retry_delay_ms: None,
+                retry_wait_kind: None,
             }),
             /*replay_kind*/ None,
         );
@@ -2321,6 +2327,8 @@ async fn live_app_server_cyber_policy_error_renders_dedicated_notice() {
             will_retry: false,
             thread_id: "thread-1".to_string(),
             turn_id: "turn-1".to_string(),
+            retry_delay_ms: None,
+            retry_wait_kind: None,
         }),
         /*replay_kind*/ None,
     );

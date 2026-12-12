@@ -1054,7 +1054,9 @@ impl Session {
                 if !session_configuration.session_source.is_non_root_agent() =>
             {
                 items.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta) => Some(meta.meta.session_id),
+                    RolloutItem::SessionMeta(meta) => {
+                        Some((meta.meta.session_id, meta.meta.cache_affinity_key.clone()))
+                    }
                     _ => None,
                 })
             }
@@ -1063,7 +1065,38 @@ impl Session {
             | InitialHistory::Resumed(_)
             | InitialHistory::Forked(_) => None,
         };
-        let ephemeral_fork_source = fork_source.filter(|_| config.ephemeral);
+        // A root thread's custom key is recorded with the thread, and a resume that is given no
+        // key keeps the one in the thread's own SessionMeta, which stores place first.
+        let is_root_thread = !session_configuration.session_source.is_non_root_agent();
+        let prompt_cache_key = match (prompt_cache_key, &initial_history) {
+            (PromptCacheKey::SessionDerived, InitialHistory::Resumed(resumed))
+                if is_root_thread =>
+            {
+                resumed
+                    .history
+                    .first()
+                    .and_then(|item| match item {
+                        RolloutItem::SessionMeta(meta)
+                            if meta.meta.id == resumed.conversation_id =>
+                        {
+                            meta.meta.cache_affinity_key.clone()
+                        }
+                        _ => None,
+                    })
+                    .map_or(PromptCacheKey::SessionDerived, PromptCacheKey::Custom)
+            }
+            (policy, _) => policy,
+        };
+        let recorded_cache_key = match &prompt_cache_key {
+            PromptCacheKey::Custom(key) if is_root_thread => Some(key.clone()),
+            PromptCacheKey::Custom(_) | PromptCacheKey::SessionDerived | PromptCacheKey::Omit => {
+                None
+            }
+        };
+        let ephemeral_fork_source = fork_source
+            .as_ref()
+            .filter(|_| config.ephemeral)
+            .map(|(id, key)| key.clone().unwrap_or_else(|| id.to_string()));
         let resumed_meta = match &initial_history {
             InitialHistory::Resumed(resumed) => {
                 resumed.history.iter().find_map(|item| match item {
@@ -1114,7 +1147,9 @@ impl Session {
         let model_id_mapping = match inherited_model_id_mapping {
             Some(mapping) if owns_session || mapping.session_id() == session_id => mapping,
             None | Some(_) => {
-                let mapping_session_id = fork_source.filter(|_| owns_session).unwrap_or(session_id);
+                let mapping_session_id = fork_source
+                    .filter(|_| owns_session)
+                    .map_or(session_id, |(id, _)| id);
                 // A worker's rollout lifetime never selects the session's backing store.
                 let ephemeral =
                     config.ephemeral && mapping_session_id == SessionId::from(thread_id);
@@ -1272,7 +1307,12 @@ impl Session {
                             creator_account_id: auth.as_ref().and_then(CodexAuth::get_account_id),
                             session_id,
                             thread_id,
-                            extra_config: config.extra_config.clone(),
+                            extra_config: recorded_cache_key
+                                .clone()
+                                .map(|key| crate::config::ExtraConfig {
+                                    cache_affinity_key: Some(key),
+                                })
+                                .or_else(|| config.extra_config.clone()),
                             forked_from_id,
                             parent_thread_id,
                             source: session_source,
@@ -2093,7 +2133,7 @@ impl Session {
                     &session_configuration.session_source,
                     session_configuration.parent_thread_id,
                 )
-                .or_else(|| ephemeral_fork_source.map(|source| source.to_string())),
+                .or(ephemeral_fork_source),
                 tx_event.clone(),
                 &thread_extension_data,
                 crate::cyber_access_program::ApiKeyCyberAccessPrograms::from_config(&config),

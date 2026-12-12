@@ -1575,6 +1575,14 @@ pub enum EventMsg {
     /// Backend recommends additional account verification for this turn.
     ModelVerification(ModelVerificationEvent),
 
+    /// Inline images that reached the model for the first time in this session: they were in
+    /// the input of a sampling request the provider consumed.
+    ModelInputImages(ModelInputImagesEvent),
+
+    /// Angelo fork: the turn sends its next model request (numbered from 0, as dynamic tool
+    /// calls' `model_step` names them).
+    ModelRequestStarted(ModelRequestStartedEvent),
+
     /// Backend moderation metadata intended for first-party turn presentation.
     TurnModerationMetadata(TurnModerationMetadataEvent),
 
@@ -2429,6 +2437,43 @@ pub enum ModelVerification {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
 pub struct ModelVerificationEvent {
     pub verifications: Vec<ModelVerification>,
+}
+
+/// Inline images newly in the input of a sampling request the provider consumed (it sent model
+/// output or `response.completed`; `response.created` alone is not enough, since the request can
+/// still fail after it). Each image is reported once per session, the first time a consumed
+/// request carries it; a request that fails before any output reports nothing.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct ModelInputImagesEvent {
+    /// The provider's response ID for the consumed request, when it sent one.
+    pub response_id: Option<String>,
+    pub images: Vec<ModelInputImage>,
+}
+
+/// Angelo fork: the turn is sending model request `request` (numbered from 0 in the order the
+/// turn sends them; a retried request is not announced again). Sent before the request's input
+/// is built, so a tool result that reaches the turn after it can only be seen by a later request.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct ModelRequestStartedEvent {
+    pub request: u64,
+}
+
+/// One inline image in a consumed sampling request.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct ModelInputImage {
+    /// ID of the conversation item carrying the image (a message or a tool call output).
+    pub item_id: Option<String>,
+    /// Call ID of the tool call output carrying the image; absent for message images.
+    pub call_id: Option<String>,
+    /// Position of the image in the item's content.
+    pub content_index: u32,
+    /// Lowercase hex SHA-256 of the image bytes the request carried.
+    pub sha256: String,
+    /// Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to
+    /// resize or convert it). Absent when the request carried the received bytes unchanged, when
+    /// this session did not prepare the image, or when two different sources produced the same
+    /// prepared bytes and the image's placement does not tell which.
+    pub source_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
@@ -3676,6 +3721,13 @@ pub struct SessionMeta {
     /// Initial context-window identity for consumers that tail rollout JSONL before compaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<SessionContextWindow>,
+    /// Client-supplied prompt-cache routing key chosen when this thread was created.
+    ///
+    /// When present, model requests send it as `prompt_cache_key` and the
+    /// `session-id` header instead of `session_id`; every other identity stays
+    /// the thread's own. Absent for threads created without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_affinity_key: Option<String>,
 }
 
 impl Default for SessionMeta {
@@ -3711,6 +3763,7 @@ impl Default for SessionMeta {
             subagent_history_start_ordinal: None,
             multi_agent_version: None,
             context_window: None,
+            cache_affinity_key: None,
         }
     }
 }
@@ -4224,6 +4277,30 @@ pub struct StreamErrorEvent {
     /// are exhausted).
     #[serde(default)]
     pub additional_details: Option<String>,
+    /// Angelo fork: how long Codex waits before it sends the request again, in milliseconds, when
+    /// this notice announces a scheduled retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_delay_ms: Option<u64>,
+    /// Angelo fork: what that wait is for (with `retry_delay_ms`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_wait_kind: Option<RetryWaitKind>,
+}
+
+/// Angelo fork: what a scheduled retry's wait is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryWaitKind {
+    /// The server said how long to wait (`Retry-After`).
+    ServerAdvised,
+    /// Codex's own backoff after a failed or silent request.
+    Backoff,
+    /// The network is unreachable; Codex waits to reconnect.
+    Network,
+    /// A kind a newer Codex names that this one does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
@@ -6233,6 +6310,7 @@ mod tests {
                 success: None,
                 error: None,
                 duration: None,
+                model_step: None,
             }),
         };
         let completed = ItemCompletedEvent {
@@ -6253,6 +6331,7 @@ mod tests {
                 success: Some(true),
                 error: None,
                 duration: Some(Duration::from_millis(5)),
+                model_step: None,
             }),
         };
 

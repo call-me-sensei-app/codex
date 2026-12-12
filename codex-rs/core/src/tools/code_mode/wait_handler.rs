@@ -150,6 +150,25 @@ impl CodeModeWaitHandler {
                     telemetry.finish(/*success*/ false);
                     FunctionCallError::RespondToModel(error)
                 })?;
+                let wait_response = match wait_response {
+                    codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => {
+                        codex_code_mode::WaitOutcome::LiveCell(
+                            exec.session
+                                .services
+                                .code_mode_service
+                                .hold_for_host_calls(
+                                    response,
+                                    started_at.elapsed(),
+                                    Some(args.yield_time_ms),
+                                    step_context.preempt.clone(),
+                                )
+                                .await,
+                        )
+                    }
+                    outcome => outcome,
+                };
+                let mut cell_source = None;
+                let mut tool_images = None;
                 if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
                     // Dispatch already records failed waits. Re-parsing {"cell_id": 5} during
                     // replay used to abort the whole trace, and even a valid string can name
@@ -174,6 +193,23 @@ impl CodeModeWaitHandler {
                         .services
                         .executed_tool_calls
                         .register_cell(runtime_cell_id, &call_id);
+                    // Taken before the dispatch below finishes and forgets it.
+                    cell_source = exec
+                        .session
+                        .services
+                        .code_mode_service
+                        .cell_source(runtime_cell_id);
+                    tool_images = exec
+                        .session
+                        .services
+                        .code_mode_service
+                        .take_tool_images(
+                            runtime_cell_id,
+                            &exec.session,
+                            &exec.turn,
+                            &step_context.settings.model_info,
+                        )
+                        .await;
                     if !matches!(response, RuntimeResponse::Yielded { .. }) {
                         telemetry.record_cell_timing(
                             runtime_cell_id,
@@ -212,10 +248,12 @@ impl CodeModeWaitHandler {
                 Ok(boxed_tool_output(handle_runtime_response(
                     &step_context.settings.model_info,
                     wait_response.into(),
+                    cell_source.as_deref(),
                     args.max_tokens,
                     exec.session.services.code_mode_service.output_truncation(),
                     wall_time,
                     exec.turn.config.code_mode.experimental_show_cell_overhead,
+                    tool_images,
                 )))
             }
             _ => Err(FunctionCallError::RespondToModel(format!(

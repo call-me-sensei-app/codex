@@ -306,6 +306,7 @@ impl ServerHandler for DynamicToolMcpHandler {
             namespace: Some(dynamic_tools::NAMESPACE.to_string()),
             tool: request.name.into_owned(),
             arguments: Value::Object(request.arguments.unwrap_or_default()),
+            model_step: None,
         };
         // Snapshot once: an in-flight call must never switch connections or replay a mutation.
         let (request_handle, app_event_tx) = self

@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::PUBLIC_TOOL_NAME;
+use super::host_call_hold::PendingHostCalls;
+use super::host_call_hold::is_listed_dynamic_tool;
 use super::submit_nested_tool;
 use super::telemetry::DispatchInterruption;
 use super::telemetry::NestedToolDispatchTrace;
@@ -40,6 +42,7 @@ pub(super) struct CodeModeDispatchBroker {
     dispatch_rx: async_channel::Receiver<DispatchMessage>,
     dispatch_gates: Arc<Mutex<HashMap<CellId, CellDispatchGate>>>,
     executed_tool_calls: ExecutedToolCalls,
+    pub(super) pending_host_calls: PendingHostCalls,
 }
 
 /// Retains the step advertised to one execution, including callbacks after it yields.
@@ -65,6 +68,7 @@ impl CodeModeDispatchBroker {
             dispatch_rx,
             dispatch_gates: Arc::new(Mutex::new(HashMap::new())),
             executed_tool_calls,
+            pending_host_calls: PendingHostCalls::default(),
         }
     }
 
@@ -333,6 +337,13 @@ impl CodeModeSessionDelegate for CodeModeCellDelegate {
             );
             let mut dispatch_trace =
                 Box::new(NestedToolDispatchTrace::new(self.broker.thread_id, call_id));
+            // Pending until this call is answered or dropped: a yield meanwhile holds the cell.
+            let _pending_host_call = is_listed_dynamic_tool(
+                &self.step_context.dynamic_tools,
+                &self.step_context.turn.config.code_mode.hold_dynamic_tools,
+                &invocation.tool_name,
+            )
+            .then(|| self.broker.pending_host_calls.start(&invocation.cell_id));
             if cancellation_token.is_cancelled() {
                 dispatch_trace.interruption = Some(DispatchInterruption::Cancelled);
                 return Err("code mode nested tool call cancelled".to_string());

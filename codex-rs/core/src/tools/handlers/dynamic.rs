@@ -2,6 +2,7 @@ use crate::function_tool::FunctionCallError;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::context::FunctionToolOutput;
+use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
@@ -14,6 +15,7 @@ use codex_async_utils::OrCancelExt;
 use codex_code_mode::CodeModeToolResult;
 use codex_protocol::dynamic_tools::DynamicToolCallOutputContentItem;
 use codex_protocol::dynamic_tools::DynamicToolCallResult;
+use codex_protocol::dynamic_tools::DynamicToolCallStep;
 use codex_protocol::dynamic_tools::DynamicToolFunctionSpec;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
 use codex_protocol::items::DynamicToolCallItem;
@@ -129,11 +131,20 @@ impl DynamicToolHandler {
         let ToolInvocation {
             session,
             turn,
+            step_context,
             call_id,
+            source,
             payload,
             cancellation_token,
             ..
         } = invocation;
+        // A nested call carries its cell's step (the request that wrote the cell), not the step
+        // in progress now: `CodeModeCellDelegate` keeps it across yields.
+        let exec_cell_id = match source {
+            ToolCallSource::CodeMode { cell_id, .. } => Some(cell_id),
+            ToolCallSource::Direct | ToolCallSource::DirectPlaintextMessage => None,
+        };
+        let model_step = step_context.dynamic_tool_call_step(exec_cell_id);
 
         let arguments = match payload {
             ToolPayload::Function { arguments } => arguments,
@@ -151,6 +162,7 @@ impl DynamicToolHandler {
             call_id.into(),
             self.tool_name.clone(),
             args,
+            model_step,
             cancellation_token,
         )
         .await
@@ -301,6 +313,7 @@ async fn request_dynamic_tool(
     call_id: String,
     tool_name: ToolName,
     arguments: Value,
+    model_step: Option<DynamicToolCallStep>,
     cancellation_token: CancellationToken,
 ) -> Option<DynamicToolOutput> {
     if cancellation_token.is_cancelled() {
@@ -341,6 +354,7 @@ async fn request_dynamic_tool(
                 success: None,
                 error: None,
                 duration: None,
+                model_step,
             }),
         )
         .await;
@@ -368,6 +382,7 @@ async fn request_dynamic_tool(
                 success: Some(success),
                 error: None,
                 duration: Some(started_at.elapsed()),
+                model_step: None,
             };
             (Some(output), item)
         }
@@ -385,6 +400,7 @@ async fn request_dynamic_tool(
                     "dynamic tool call was cancelled before receiving a response".to_string(),
                 ),
                 duration: Some(started_at.elapsed()),
+                model_step: None,
             },
         ),
     };

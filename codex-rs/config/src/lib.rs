@@ -57,6 +57,7 @@ mod tui_keymap;
 mod tui_mouse_scroll;
 mod tui_rendering;
 pub mod types;
+mod user_config_guard;
 
 pub const CONFIG_TOML_FILE: &str = "config.toml";
 
@@ -266,3 +267,7 @@ pub use thread_config::ThreadConfigLoaderFuture;
 pub use thread_config::ThreadConfigSource;
 pub use thread_config::UserThreadConfig;
 pub use toml::Value as TomlValue;
+pub use user_config_guard::USER_CONFIG_IGNORED_MESSAGE;
+pub use user_config_guard::ensure_user_config_writable;
+pub use user_config_guard::mark_user_config_ignored;
+pub use user_config_guard::user_config_ignored;

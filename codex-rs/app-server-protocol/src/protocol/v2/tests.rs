@@ -3614,6 +3614,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         success: Some(true),
         error: None,
         duration: Some(Duration::from_millis(5)),
+        model_step: None,
     });
 
     assert_eq!(
@@ -5468,6 +5469,7 @@ fn turn_start_params_preserve_explicit_null_service_tier() {
         multi_agent_mode: None,
         personality: None,
         cyber_access_program: None,
+        prompt_cache_ttl: None,
     };
     let serialized_without_override =
         serde_json::to_value(&without_override).expect("params should serialize");
@@ -5916,4 +5918,84 @@ fn an_undated_live_voice_item_preserves_its_wire_shape() {
     });
     let item: ThreadRealtimeItem = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(item).unwrap(), wire);
+}
+
+#[test]
+fn turn_start_prompt_cache_ttl_uses_the_responses_wire_values() {
+    let params: TurnStartParams = serde_json::from_value(json!({
+        "threadId": "thread_123",
+        "input": [],
+        "promptCacheTtl": "12h",
+    }))
+    .expect("params should deserialize");
+    assert_eq!(params.prompt_cache_ttl, Some(PromptCacheTtl::TwelveHours));
+    assert_eq!(
+        codex_protocol::turn_input::PromptCacheTtl::from(PromptCacheTtl::ThirtyMinutes),
+        codex_protocol::turn_input::PromptCacheTtl::ThirtyMinutes
+    );
+    assert!(
+        serde_json::from_value::<TurnStartParams>(json!({
+            "threadId": "thread_123",
+            "input": [],
+            "promptCacheTtl": "1h",
+        }))
+        .is_err()
+    );
+}
+
+// Angelo fork: an error notice that announces a retry names its wait as `retryDelayMs`.
+#[test]
+fn error_notification_carries_a_retry_delay_only_when_known() {
+    let error = TurnError {
+        message: "Reconnecting... 1/5".to_string(),
+        codex_error_info: None,
+        additional_details: None,
+        misalignment: None,
+    };
+    let with_wait = ErrorNotification {
+        error: error.clone(),
+        will_retry: true,
+        thread_id: "thread-1".to_string(),
+        turn_id: "turn-1".to_string(),
+        retry_delay_ms: Some(576_000),
+        retry_wait_kind: Some(RetryWaitKind::ServerAdvised),
+    };
+    let json = serde_json::to_value(&with_wait).expect("serialize");
+    assert_eq!(json["retryDelayMs"], serde_json::json!(576_000));
+    assert_eq!(json["retryWaitKind"], serde_json::json!("serverAdvised"));
+    assert_eq!(
+        serde_json::from_value::<ErrorNotification>(json).expect("round trip"),
+        with_wait
+    );
+
+    let without = ErrorNotification {
+        retry_delay_ms: None,
+        retry_wait_kind: None,
+        ..with_wait
+    };
+    let json = serde_json::to_value(&without).expect("serialize");
+    assert!(json.get("retryDelayMs").is_none(), "{json}");
+    assert!(json.get("retryWaitKind").is_none(), "{json}");
+    for (core, wire) in [
+        (
+            codex_protocol::protocol::RetryWaitKind::ServerAdvised,
+            "serverAdvised",
+        ),
+        (codex_protocol::protocol::RetryWaitKind::Backoff, "backoff"),
+        (codex_protocol::protocol::RetryWaitKind::Network, "network"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(RetryWaitKind::from(core)).expect("kind"),
+            serde_json::json!(wire)
+        );
+    }
+    // A kind a newer app-server names still reads: as Unknown, never a failed notification.
+    let newer: RetryWaitKind =
+        serde_json::from_value(serde_json::json!("somethingNew")).expect("forward compatible");
+    assert_eq!(newer, RetryWaitKind::Unknown);
+    let older = serde_json::json!({"error": json["error"], "willRetry": true, "threadId": "thread-1", "turnId": "turn-1"});
+    assert_eq!(
+        serde_json::from_value::<ErrorNotification>(older).expect("an older payload"),
+        without
+    );
 }

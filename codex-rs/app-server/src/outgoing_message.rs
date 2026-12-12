@@ -1928,6 +1928,7 @@ mod tests {
                     namespace: None,
                     tool: "tool".to_string(),
                     arguments: json!({}),
+                    model_step: None,
                 },
             ))
             .await;
@@ -1995,6 +1996,7 @@ mod tests {
                     namespace: None,
                     tool: "tool".to_string(),
                     arguments: json!({}),
+                    model_step: None,
                 },
             ))
             .await;

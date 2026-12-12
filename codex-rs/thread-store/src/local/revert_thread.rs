@@ -197,7 +197,8 @@ async fn create_replacement_recorder(
     .with_history_mode(ThreadHistoryMode::Paginated)
     .with_history_base(history_base)
     .with_forked_from_ordinal_exclusive(forked_from_ordinal_exclusive)
-    .with_subagent_history_start_ordinal(source_meta.subagent_history_start_ordinal);
+    .with_subagent_history_start_ordinal(source_meta.subagent_history_start_ordinal)
+    .with_cache_affinity_key(source_meta.cache_affinity_key);
     if let Some(context_window) = source_meta.context_window {
         params = params.with_initial_window_id(context_window.window_id);
     }

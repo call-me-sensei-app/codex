@@ -326,7 +326,84 @@ process_mode = "after_complete_response"
             expected
         );
     }
+    Ok(())
+}
 
+#[tokio::test]
+async fn load_config_resolves_code_mode_forward_dynamic_tool_images() -> std::io::Result<()> {
+    let codex_home = tempdir()?;
+    for (config_toml, expected) in [
+        ("", Vec::new()),
+        (
+            "code_mode_forward_dynamic_tool_images = [\"render_view\", \"scene__snapshot\"]\n",
+            vec!["render_view".to_string(), "scene__snapshot".to_string()],
+        ),
+    ] {
+        let parsed: ConfigToml =
+            toml::from_str(config_toml).expect("TOML deserialization should succeed");
+        let config = Config::load_from_base_config_with_overrides(
+            parsed,
+            ConfigOverrides::default(),
+            codex_home.abs(),
+        )
+        .await?;
+        assert_eq!(
+            config.code_mode.forward_dynamic_tool_images, expected,
+            "{config_toml}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn load_config_resolves_code_mode_hold_dynamic_tools() -> std::io::Result<()> {
+    let codex_home = tempdir()?;
+    for (config_toml, expected) in [
+        ("", Vec::new()),
+        (
+            "code_mode_hold_dynamic_tools = [\"workers_status\", \"scene__render\"]\n",
+            vec!["workers_status".to_string(), "scene__render".to_string()],
+        ),
+    ] {
+        let parsed: ConfigToml =
+            toml::from_str(config_toml).expect("TOML deserialization should succeed");
+        let config = Config::load_from_base_config_with_overrides(
+            parsed,
+            ConfigOverrides::default(),
+            codex_home.abs(),
+        )
+        .await?;
+        assert_eq!(
+            config.code_mode.hold_dynamic_tools, expected,
+            "{config_toml}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn load_config_resolves_serial_dynamic_tools() -> std::io::Result<()> {
+    let codex_home = tempdir()?;
+    for (config_toml, expected) in [
+        ("", Vec::new()),
+        (
+            "serial_dynamic_tools = [\"lookup\", \"scene__render\"]\n",
+            vec!["lookup".to_string(), "scene__render".to_string()],
+        ),
+    ] {
+        let parsed: ConfigToml =
+            toml::from_str(config_toml).expect("TOML deserialization should succeed");
+        let config = Config::load_from_base_config_with_overrides(
+            parsed,
+            ConfigOverrides::default(),
+            codex_home.abs(),
+        )
+        .await?;
+        assert_eq!(
+            config.code_mode.serial_dynamic_tools, expected,
+            "{config_toml}"
+        );
+    }
     Ok(())
 }
 

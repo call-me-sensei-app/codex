@@ -6,6 +6,9 @@ use crate::context::ContextualUserFragment;
 use crate::context::ImageResizeNotice;
 use crate::context::ImageResizeNoticeSource;
 use crate::context::ResizedImage;
+use crate::model_input_images::ImagePlacement;
+use crate::model_input_images::image_carrier;
+use crate::model_input_images::record_prepared_image_source;
 use crate::original_image_detail::can_request_original_image_detail;
 use codex_analytics::ImageDetailSetting;
 use codex_analytics::ImagePreparationMetadata;
@@ -61,6 +64,16 @@ impl ImagePreparationMode {
         }
     }
 
+    /// A mode that differs from the default only in the unified image budget (tests of code
+    /// that judges a mode without preparing an image).
+    #[cfg(test)]
+    pub(crate) fn with_unified_budget(unified_budget: bool) -> Self {
+        Self {
+            unified_budget,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn for_model(features: &ManagedFeatures, model_info: &ModelInfo) -> Self {
         Self {
             unified_budget: unified_image_budget_enabled(features, model_info),
@@ -92,6 +105,8 @@ struct ImageOrigin<'a> {
     ephemeral: bool,
     message_role: Option<&'a str>,
     item_id: Option<&'a str>,
+    /// The item's carrier as delivery reports name it ([`image_carrier`]).
+    carrier: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,7 +202,7 @@ pub(crate) async fn prepare_response_items(
         let item = &mut envelope.item;
         let mut annotated_content = to_annotated_content(item);
         let resize_notice = match item {
-            ResponseItem::Message { role, .. } => {
+            ResponseItem::Message { role, id, .. } => {
                 let Some(mut content) = annotated_content.take() else {
                     continue;
                 };
@@ -198,6 +213,7 @@ pub(crate) async fn prepare_response_items(
                         ephemeral,
                         message_role: Some(role.as_str()),
                         item_id: None,
+                        carrier: image_carrier(id.as_deref(), None),
                     },
                     if role.as_str() == "user" {
                         resize_notice_mode
@@ -213,26 +229,34 @@ pub(crate) async fn prepare_response_items(
                 })
             }
             ResponseItem::FunctionCallOutput {
-                call_id, output, ..
+                id,
+                call_id,
+                output,
+                ..
             } => {
                 prepare_tool_output(
                     thread_id,
                     ephemeral,
                     output,
                     call_id.as_deref(),
+                    image_carrier(id.as_deref(), call_id.as_deref()),
                     resize_notice_mode,
                     &mut preparation,
                 )
                 .await
             }
             ResponseItem::CustomToolCallOutput {
-                call_id, output, ..
+                id,
+                call_id,
+                output,
+                ..
             } => {
                 prepare_tool_output(
                     thread_id,
                     ephemeral,
                     output,
                     Some(call_id.as_str()),
+                    image_carrier(id.as_deref(), Some(call_id.as_str())),
                     resize_notice_mode,
                     &mut preparation,
                 )
@@ -303,6 +327,7 @@ async fn prepare_tool_output(
     ephemeral: bool,
     output: &mut FunctionCallOutputPayload,
     item_id: Option<&str>,
+    carrier: &str,
     resize_notice_mode: ImageResizeNoticeMode,
     preparation: &mut ImagePreparation<'_>,
 ) -> Option<ImageResizeNotice> {
@@ -314,6 +339,7 @@ async fn prepare_tool_output(
             ephemeral,
             message_role: None,
             item_id,
+            carrier,
         },
         resize_notice_mode,
         preparation,
@@ -343,10 +369,10 @@ async fn prepare_message_content(
         .count();
     let mut image_number = 0;
     let mut resized_images = Vec::new();
-    for item in items {
+    for (content_index, item) in items.iter_mut().enumerate() {
         if let ContentItem::InputImage { image, detail } = item.content_mut() {
             image_number += 1;
-            match prepare_image(image, detail, origin, preparation).await {
+            match prepare_image(image, detail, origin, content_index, preparation).await {
                 Ok(Some(resize)) if resize_notice_mode == ImageResizeNoticeMode::Enabled => {
                     resized_images.push(ResizedImage {
                         image_number,
@@ -384,10 +410,10 @@ async fn prepare_tool_output_content(
         .count();
     let mut image_number = 0;
     let mut resized_images = Vec::new();
-    for item in items {
+    for (content_index, item) in items.iter_mut().enumerate() {
         if let FunctionCallOutputContentItem::InputImage { image, detail } = item {
             image_number += 1;
-            match prepare_image(image, detail, origin, preparation).await {
+            match prepare_image(image, detail, origin, content_index, preparation).await {
                 Ok(Some(resize)) if resize_notice_mode == ImageResizeNoticeMode::Enabled => {
                     resized_images.push(ResizedImage {
                         image_number,
@@ -417,6 +443,10 @@ fn is_remote_image_url(image_url: &str) -> bool {
     })
 }
 
+fn data_url_payload(image_url: &str) -> Option<&str> {
+    image_url.split_once(',').map(|(_, payload)| payload)
+}
+
 fn is_data_url(image_url: &str) -> bool {
     image_url
         .get(.."data:".len())
@@ -427,6 +457,7 @@ async fn prepare_image(
     image: &mut ImageReference,
     detail: &mut Option<ImageDetail>,
     origin: ImageOrigin<'_>,
+    content_index: usize,
     preparation: &mut ImagePreparation<'_>,
 ) -> Result<Option<PreparedImageResize>, ImagePreparationError> {
     let ImageReference::Inline { image_url } = image else {
@@ -456,18 +487,28 @@ async fn prepare_image(
             data: prepared.encoded.bytes.to_vec(),
         },
     };
-    let prepared_image = match preparation.image_store.upload(request).await {
-        Ok(UploadResult::Inline { bytes }) => ImageReference::Inline {
-            image_url: data_url_from_bytes(&prepared.encoded.mime, &bytes),
-        },
-        Ok(UploadResult::File { file_id }) => ImageReference::File { file_id },
-        Err(error) => {
-            warn!(kind = ?error.kind(), "failed to upload prepared image");
-            ImageReference::Inline {
-                image_url: prepared.into_data_url(),
+    // The bytes placed in the data URL, exactly; None for a file reference, which is not
+    // reported.
+    let (prepared_image, sent_bytes): (ImageReference, Option<Arc<Vec<u8>>>) =
+        match preparation.image_store.upload(request).await {
+            Ok(UploadResult::Inline { bytes }) => (
+                ImageReference::Inline {
+                    image_url: data_url_from_bytes(&prepared.encoded.mime, &bytes),
+                },
+                Some(Arc::new(bytes)),
+            ),
+            Ok(UploadResult::File { file_id }) => (ImageReference::File { file_id }, None),
+            Err(error) => {
+                warn!(kind = ?error.kind(), "failed to upload prepared image");
+                let bytes = Arc::clone(&prepared.encoded.bytes);
+                (
+                    ImageReference::Inline {
+                        image_url: prepared.into_data_url(),
+                    },
+                    Some(bytes),
+                )
             }
-        }
-    };
+        };
     // Keep the original so replay can reproduce the image the model saw. Encoding an
     // already prepared JPEG again can change its bytes. If only the MIME label changed,
     // the saved image already has the original payload.
@@ -492,23 +533,55 @@ async fn prepare_image(
                 )),
             });
     }
+    // Remember the source of a re-encoded picture and where it went, so delivery reports still
+    // name the bytes the tool or user supplied. An unchanged base64 payload needs no entry (and
+    // no decoding).
+    let payload_unchanged = matches!(
+        &prepared_image,
+        ImageReference::Inline { image_url: prepared_url }
+            if data_url_payload(prepared_url) == data_url_payload(image_url)
+    );
+    if let Some(sent_bytes) = sent_bytes.filter(|_| !payload_unchanged) {
+        record_prepared_image_source(
+            ImagePlacement {
+                thread_id: origin.thread_id,
+                carrier: origin.carrier,
+                content_index,
+            },
+            image_url,
+            &sent_bytes,
+        );
+    }
     *image = prepared_image;
     Ok(resize)
 }
 
-pub(crate) fn resize_image(
-    image_url: &str,
-    detail: &mut Option<ImageDetail>,
+/// The detail preparation gives an image, without decoding it: `Ok(None)` for a reference it
+/// passes through unchanged (a file ID or a non-data URL), `Err` when it replaces the image with
+/// a placeholder for its reference or detail alone. A data URL that later fails to decode is still
+/// `Ok` here: decoding fails for every copy of the same bytes alike.
+pub(crate) fn prepared_image_detail(
+    image: &ImageReference,
+    detail: Option<ImageDetail>,
     mode: ImagePreparationMode,
-) -> Result<Option<PreparedInlineImage>, ImagePreparationError> {
+) -> Result<Option<ImageDetailSetting>, ImagePreparationError> {
+    let ImageReference::Inline { image_url } = image else {
+        return Ok(None);
+    };
     if is_remote_image_url(image_url) {
         return Err(ImagePreparationError::RemoteUrlUnsupported);
     }
     if !is_data_url(image_url) {
         return Ok(None);
     }
+    detail_settings(detail, mode).map(|(setting, _)| Some(setting))
+}
 
-    let (effective_detail, image_mode) = if mode.unified_budget {
+fn detail_settings(
+    detail: Option<ImageDetail>,
+    mode: ImagePreparationMode,
+) -> Result<(ImageDetailSetting, PromptImageMode), ImagePreparationError> {
+    Ok(if mode.unified_budget {
         (
             ImageDetailSetting::Original,
             PromptImageMode::ORIGINAL_DETAIL,
@@ -524,7 +597,22 @@ pub(crate) fn resize_image(
             ),
             Some(ImageDetail::Low) => return Err(ImagePreparationError::UnsupportedLowDetail),
         }
-    };
+    })
+}
+
+pub(crate) fn resize_image(
+    image_url: &str,
+    detail: &mut Option<ImageDetail>,
+    mode: ImagePreparationMode,
+) -> Result<Option<PreparedInlineImage>, ImagePreparationError> {
+    if is_remote_image_url(image_url) {
+        return Err(ImagePreparationError::RemoteUrlUnsupported);
+    }
+    if !is_data_url(image_url) {
+        return Ok(None);
+    }
+
+    let (effective_detail, image_mode) = detail_settings(*detail, mode)?;
     let encoded = load_data_url_for_prompt(image_url, image_mode, mode.decoder)?;
     let resize = ((encoded.source_width, encoded.source_height) != (encoded.width, encoded.height))
         .then_some(PreparedImageResize {

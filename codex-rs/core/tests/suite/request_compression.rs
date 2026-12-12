@@ -3,6 +3,8 @@
 use codex_core::TurnInputRequest;
 use codex_features::Feature;
 use codex_login::CodexAuth;
+use codex_model_provider_info::ModelProviderCapabilities;
+use codex_model_provider_info::RequestCompressionSupport;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::user_input::UserInput;
 use core_test_support::responses::ev_completed;
@@ -102,6 +104,101 @@ async fn request_body_is_not_compressed_for_api_key_auth_even_when_enabled() -> 
         json.get("input").is_some(),
         "expected request body to be plain Responses API JSON"
     );
+
+    Ok(())
+}
+
+/// Runs one turn against a non-OpenAI provider with API-key auth (as a gateway route is
+/// configured) and returns the request the mock server received.
+async fn custom_provider_request(
+    request_compression: Option<RequestCompressionSupport>,
+    feature_enabled: bool,
+) -> anyhow::Result<core_test_support::responses::ResponsesRequest> {
+    let server = start_mock_server().await;
+    let request_log = mount_sse_once(
+        &server,
+        sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
+    )
+    .await;
+
+    let base_url = format!("{}/v1/openai/v1", server.uri());
+    let mut builder = test_codex().with_config(move |config| {
+        if feature_enabled {
+            config
+                .features
+                .enable(Feature::EnableRequestCompression)
+                .expect("test config should allow feature update");
+        } else {
+            config
+                .features
+                .disable(Feature::EnableRequestCompression)
+                .expect("test config should allow feature update");
+        }
+        config.model_provider.name = "Gateway".to_string();
+        config.model_provider.base_url = Some(base_url);
+        config.model_provider.capabilities =
+            request_compression.map(|request_compression| ModelProviderCapabilities {
+                request_compression: Some(request_compression),
+                ..Default::default()
+            });
+    });
+    let codex = builder.build(&server).await?.codex;
+
+    codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "through the gateway".into(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
+
+    Ok(request_log.single_request())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_body_is_zstd_compressed_for_custom_provider_that_declares_it() -> anyhow::Result<()>
+{
+    skip_if_no_network!(Ok(()));
+
+    let request = custom_provider_request(
+        Some(RequestCompressionSupport::Zstd),
+        /*feature_enabled*/ true,
+    )
+    .await?;
+
+    assert_eq!(request.header("content-encoding").as_deref(), Some("zstd"));
+    let decompressed = zstd::stream::decode_all(std::io::Cursor::new(request.body_bytes()))?;
+    let json: serde_json::Value = serde_json::from_slice(&decompressed)?;
+    assert!(
+        json.get("input").is_some(),
+        "expected request body to decode as Responses API JSON"
+    );
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_body_is_not_compressed_for_custom_provider_without_declaration()
+-> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    for (request_compression, feature_enabled) in [
+        (None, true),
+        (Some(RequestCompressionSupport::Unsupported), true),
+        // The feature switch still turns compression off for a provider that accepts it.
+        (Some(RequestCompressionSupport::Zstd), false),
+    ] {
+        let request = custom_provider_request(request_compression, feature_enabled).await?;
+        assert!(
+            request.header("content-encoding").is_none(),
+            "did not expect request compression for {request_compression:?} (feature {feature_enabled})"
+        );
+        let json: serde_json::Value = serde_json::from_slice(&request.body_bytes())?;
+        assert!(
+            json.get("input").is_some(),
+            "expected request body to be plain Responses API JSON"
+        );
+    }
 
     Ok(())
 }

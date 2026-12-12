@@ -7628,6 +7628,26 @@
         "error": {
           "$ref": "#/definitions/TurnError"
         },
+        "retryDelayMs": {
+          "description": "Angelo fork: with `willRetry`, how long the app-server waits before it sends the request again, in milliseconds (the server's advice or its own backoff); absent when unknown.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "retryWaitKind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RetryWaitKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Angelo fork: what that wait is for, with `retryDelayMs`."
+        },
         "threadId": {
           "type": "string"
         },
@@ -12931,6 +12951,79 @@
       ],
       "type": "object"
     },
+    "ModelInputImage": {
+      "description": "One inline image in a consumed model request.",
+      "properties": {
+        "callId": {
+          "description": "Call ID of the tool call output carrying the image; null for message images. In code mode this is the `exec` call whose script forwarded the image.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contentIndex": {
+          "description": "Position of the image in the item's content.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "itemId": {
+          "description": "ID of the conversation item carrying the image (a message or a tool call output).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "description": "Lowercase hex SHA-256 of the image bytes the request carried.",
+          "type": "string"
+        },
+        "sourceSha256": {
+          "description": "Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to resize or convert it). Null when the request carried the received bytes unchanged, when this session did not prepare the image, or when two different sources produced the same prepared bytes and the image's placement does not tell which.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "contentIndex",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "ModelInputImagesNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Notification that inline images reached the model for the first time in this thread's session: they were in the input of a model request the provider consumed (it sent model output or `response.completed`; `response.created` alone is not enough, since the request can still fail after it). Each image is reported once, the first time a consumed request carries it; a request that fails before any output reports nothing. It carries hashes only, never image bytes.",
+      "properties": {
+        "images": {
+          "items": {
+            "$ref": "#/definitions/ModelInputImage"
+          },
+          "type": "array"
+        },
+        "responseId": {
+          "description": "The provider's response ID for the consumed request, when it sent one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "images",
+        "threadId",
+        "turnId"
+      ],
+      "title": "ModelInputImagesNotification",
+      "type": "object"
+    },
     "ModelListParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
@@ -13187,6 +13280,30 @@
         "name",
         "settings"
       ],
+      "type": "object"
+    },
+    "ModelRequestStartedNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Angelo fork: the turn is sending its model request `request`, numbered from 0 in the order the turn sends them, as `item/tool/call`'s `modelStep` numbers them (a retried request is not announced again). Sent before the request's input is built: a tool result that reaches the turn after it can only be seen by a later request.",
+      "properties": {
+        "request": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "threadId",
+        "turnId"
+      ],
+      "title": "ModelRequestStartedNotification",
       "type": "object"
     },
     "ModelRerouteReason": {
@@ -15689,6 +15806,14 @@
       ],
       "type": "string"
     },
+    "PromptCacheTtl": {
+      "description": "Minimum lifetime requested for the prompt cache entries a turn writes.",
+      "enum": [
+        "30m",
+        "12h"
+      ],
+      "type": "string"
+    },
     "PromptWellbeingResult": {
       "description": "Wellbeing results for a single scored input item.",
       "properties": {
@@ -17720,6 +17845,39 @@
         }
       ]
     },
+    "RetryWaitKind": {
+      "description": "Angelo fork: what a scheduled retry's wait is for.",
+      "oneOf": [
+        {
+          "description": "The server said how long to wait (`Retry-After`).",
+          "enum": [
+            "serverAdvised"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The app-server's own backoff after a failed or silent request.",
+          "enum": [
+            "backoff"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The network is unreachable; the app-server waits to reconnect.",
+          "enum": [
+            "network"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A kind a newer app-server names that this client does not know.",
+          "enum": [
+            "unknown"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "ReviewDelivery": {
       "enum": [
         "inline"
@@ -18829,6 +18987,46 @@
             "params"
           ],
           "title": "Turn/plan/updatedNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "turn/modelInputImages"
+              ],
+              "title": "Turn/modelInputImagesNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ModelInputImagesNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Turn/modelInputImagesNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
+                "turn/modelRequestStarted"
+              ],
+              "title": "Turn/modelRequestStartedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ModelRequestStartedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Turn/modelRequestStartedNotification",
           "type": "object"
         },
         {

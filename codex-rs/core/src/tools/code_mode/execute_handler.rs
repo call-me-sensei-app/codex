@@ -96,6 +96,11 @@ impl CodeModeExecuteHandler {
             .await
             .map_err(FunctionCallError::RespondToModel)?;
         let cell_id = started_cell.cell_id.clone();
+        let cell_source = Arc::new(super::CellSource::new(&code, &args.code));
+        exec.session
+            .services
+            .code_mode_service
+            .remember_cell_source(&cell_id, Arc::clone(&cell_source));
         tracing::Span::current().record("cell.id", trace_id(cell_id.as_str()));
         telemetry.cell_id = Some(cell_id.to_string());
         exec.session
@@ -130,6 +135,17 @@ impl CodeModeExecuteHandler {
             .initial_response()
             .await
             .map_err(FunctionCallError::RespondToModel)?;
+        let response = exec
+            .session
+            .services
+            .code_mode_service
+            .hold_for_host_calls(
+                response,
+                started_at.elapsed(),
+                args.yield_time_ms,
+                step_context.preempt.clone(),
+            )
+            .await;
         if let Some(code_mode_host_duration) = response.code_mode_host_duration() {
             telemetry.record_code_mode_host_duration(code_mode_host_duration);
         }
@@ -137,6 +153,18 @@ impl CodeModeExecuteHandler {
         // is produced by `handle_runtime_response` and later linked through
         // `CodeCell.output_item_ids` in the reduced trace.
         code_cell_trace.record_initial_response(&response);
+        // Taken before the dispatch below finishes and forgets them.
+        let tool_images = exec
+            .session
+            .services
+            .code_mode_service
+            .take_tool_images(
+                &cell_id,
+                &exec.session,
+                &exec.turn,
+                &step_context.settings.model_info,
+            )
+            .await;
         // Yielded cells keep running, so terminal lifecycle is only emitted
         // here when the first response also ended the runtime.
         if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
@@ -166,10 +194,12 @@ impl CodeModeExecuteHandler {
         Ok(handle_runtime_response(
             &step_context.settings.model_info,
             response,
+            Some(&cell_source),
             args.max_output_tokens,
             exec.session.services.code_mode_service.output_truncation(),
             wall_time,
             exec.turn.config.code_mode.experimental_show_cell_overhead,
+            tool_images,
         ))
     }
 }

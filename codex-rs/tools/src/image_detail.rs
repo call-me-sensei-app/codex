@@ -29,11 +29,22 @@ pub fn sanitize_original_image_detail(
     }
 
     for item in items {
-        if let FunctionCallOutputContentItem::InputImage { detail, .. } = item
-            && matches!(detail, Some(ImageDetail::Original))
-        {
-            *detail = Some(DEFAULT_IMAGE_DETAIL);
+        if let FunctionCallOutputContentItem::InputImage { detail, .. } = item {
+            *detail = sanitized_original_image_detail(can_request_original_image_detail, *detail);
         }
+    }
+}
+
+/// The detail `sanitize_original_image_detail` leaves an image with.
+pub fn sanitized_original_image_detail(
+    can_request_original_image_detail: bool,
+    detail: Option<ImageDetail>,
+) -> Option<ImageDetail> {
+    match detail {
+        Some(ImageDetail::Original) if !can_request_original_image_detail => {
+            Some(DEFAULT_IMAGE_DETAIL)
+        }
+        detail => detail,
     }
 }
 

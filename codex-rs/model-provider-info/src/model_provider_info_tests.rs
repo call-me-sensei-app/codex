@@ -1113,3 +1113,151 @@ fn cyber_access_program_capability_uses_provider_identity_and_explicit_overrides
         }
     }
 }
+
+#[test]
+fn test_deserialize_request_compression_capability() {
+    let provider_toml = r#"
+name = "Gateway"
+base_url = "https://gateway.example.com/v1/openai/v1"
+env_key = "GATEWAY_KEY"
+capabilities = { request_compression = "zstd" }
+        "#;
+
+    let provider: ModelProviderInfo = toml::from_str(provider_toml).unwrap();
+    assert_eq!(
+        provider.capabilities,
+        Some(ModelProviderCapabilities {
+            request_compression: Some(RequestCompressionSupport::Zstd),
+            ..Default::default()
+        })
+    );
+
+    let err = toml::from_str::<ModelProviderInfo>(
+        r#"
+name = "Gateway"
+capabilities = { request_compression = "gzip" }
+        "#,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("unknown variant `gzip`"), "{err}");
+}
+
+#[test]
+fn responses_request_compression_follows_declared_capability() {
+    let with_compression = |request_compression| ModelProviderInfo {
+        capabilities: Some(ModelProviderCapabilities {
+            request_compression,
+            ..Default::default()
+        }),
+        ..ModelProviderInfo::default()
+    };
+    let custom = ModelProviderInfo {
+        name: "Gateway".into(),
+        ..ModelProviderInfo::default()
+    };
+    let openai = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+
+    // Upstream defaults: only the OpenAI provider with Codex-backend auth compresses.
+    assert!(openai.compresses_responses_requests(/*uses_codex_backend_auth*/ true));
+    assert!(!openai.compresses_responses_requests(/*uses_codex_backend_auth*/ false));
+    assert!(!custom.compresses_responses_requests(/*uses_codex_backend_auth*/ true));
+    assert!(!custom.compresses_responses_requests(/*uses_codex_backend_auth*/ false));
+
+    // A declared capability decides, whatever the auth.
+    for uses_codex_backend_auth in [false, true] {
+        assert!(
+            with_compression(Some(RequestCompressionSupport::Zstd))
+                .compresses_responses_requests(uses_codex_backend_auth)
+        );
+        assert!(
+            !with_compression(Some(RequestCompressionSupport::Unsupported))
+                .compresses_responses_requests(uses_codex_backend_auth)
+        );
+        assert!(
+            !ModelProviderInfo {
+                capabilities: Some(ModelProviderCapabilities {
+                    request_compression: Some(RequestCompressionSupport::Unsupported),
+                    ..Default::default()
+                }),
+                ..openai.clone()
+            }
+            .compresses_responses_requests(uses_codex_backend_auth)
+        );
+    }
+    // Other capability overrides leave the default alone.
+    assert!(
+        !with_compression(None)
+            .compresses_responses_requests(/*uses_codex_backend_auth*/ true)
+    );
+}
+
+// Angelo fork: the Gemini wire.
+
+#[test]
+fn gemini_wire_deserializes_with_no_retries_and_a_long_idle_limit() {
+    let provider: ModelProviderInfo = toml::from_str(
+        r#"
+name = "Gemini API"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+env_key = "ANGELO_GEMINI_API_KEY"
+wire_api = "gemini"
+"#,
+    )
+    .unwrap();
+    assert_eq!(provider.wire_api, WireApi::Gemini);
+    assert_eq!(provider.wire_api.to_string(), "gemini");
+    assert_eq!(provider.request_max_retries(), 0);
+    assert_eq!(provider.stream_max_retries(), 0);
+    assert_eq!(provider.stream_idle_timeout(), Duration::from_secs(900));
+    assert_eq!(provider.validate(), Ok(()));
+
+    let responses = ModelProviderInfo::default();
+    assert_eq!(responses.request_max_retries(), DEFAULT_REQUEST_MAX_RETRIES);
+    assert_eq!(responses.stream_max_retries(), DEFAULT_STREAM_MAX_RETRIES);
+    assert_eq!(
+        responses.stream_idle_timeout(),
+        Duration::from_millis(DEFAULT_STREAM_IDLE_TIMEOUT_MS)
+    );
+}
+
+#[test]
+fn gemini_wire_keeps_explicit_settings() {
+    let provider: ModelProviderInfo = toml::from_str(
+        r#"
+wire_api = "gemini"
+request_max_retries = 2
+stream_max_retries = 1
+stream_idle_timeout_ms = 1000
+"#,
+    )
+    .unwrap();
+    assert_eq!(provider.request_max_retries(), 2);
+    assert_eq!(provider.stream_max_retries(), 1);
+    assert_eq!(provider.stream_idle_timeout(), Duration::from_secs(1));
+}
+
+#[test]
+fn gemini_wire_rejects_transports_and_logins_it_cannot_use() {
+    let provider: ModelProviderInfo = toml::from_str(
+        r#"
+wire_api = "gemini"
+supports_websockets = true
+requires_openai_auth = true
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        provider.validate(),
+        Err(
+            "provider wire_api = \"gemini\" cannot be combined with supports_websockets, requires_openai_auth"
+                .to_string()
+        )
+    );
+    let error = toml::from_str::<ModelProviderInfo>(r#"wire_api = "gemeni""#)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("responses") && error.contains("gemini"),
+        "{error}"
+    );
+}

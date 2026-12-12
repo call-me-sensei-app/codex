@@ -320,6 +320,7 @@ impl StepContext {
                 active: turn.realtime_active,
                 mode_instructions: None,
             },
+            dynamic_tools: Arc::from(Vec::new()),
             turn: Arc::clone(&turn),
             inherited_environments: environments.clone(),
             environments,
@@ -341,6 +342,7 @@ impl StepContext {
                 &[],
             )),
             loaded_agents_md: None,
+            model_request: std::sync::OnceLock::new(),
         })
     }
 

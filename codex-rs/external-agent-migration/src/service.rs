@@ -220,6 +220,21 @@ impl ExternalAgentConfigService {
                 description.clone(),
                 cwd_for_log.clone(),
             );
+            // Angelo fork: every item writes into $CODEX_HOME (config.toml, AGENTS.md, hooks, skills, memories), which
+            // a process running with --ignore-user-config never edits.
+            if codex_config::user_config_ignored() {
+                item_result.record_error(ExternalAgentConfigImportRawError {
+                    item_type,
+                    error_type: Some("user_config_ignored".to_string()),
+                    sub_error_type: None,
+                    failure_stage: "import_request_failed".to_string(),
+                    message: codex_config::USER_CONFIG_IGNORED_MESSAGE.to_string(),
+                    cwd: item_result.cwd.clone(),
+                    source: None,
+                });
+                outcome.item_results.push(item_result);
+                continue;
+            }
             let import_result = match migration_item.item_type {
                 ExternalAgentConfigMigrationItemType::Config => (|| {
                     if let Some((source, target)) =

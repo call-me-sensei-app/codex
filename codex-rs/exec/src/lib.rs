@@ -433,6 +433,11 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         ignore_user_and_project_exec_policy_rules: ignore_rules,
         ..Default::default()
     };
+    if ignore_user_config {
+        // Angelo fork: as `codex app-server --ignore-user-config` does, so exec's in-process app-server loads no
+        // $CODEX_HOME/AGENTS.md and writes nothing into CODEX_HOME (codex_config::user_config_guard).
+        codex_config::mark_user_config_ignored();
+    }
     if worktree
         && EnvironmentManager::prepare_from_codex_home(&codex_home)
             .await?
@@ -1457,6 +1462,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                         collaboration_mode: None,
                         multi_agent_mode: None,
                         cyber_access_program,
+                        prompt_cache_ttl: None,
                     },
                 },
                 "turn/start",

@@ -3483,6 +3483,14 @@
             }
           ],
           "description": "Remote context-compaction protocol; omission preserves provider defaults."
+        },
+        "request_compression": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RequestCompressionSupport"
+            }
+          ],
+          "description": "Request-body compression the provider's endpoint decodes; omission preserves provider defaults."
         }
       },
       "type": "object"
@@ -4974,6 +4982,25 @@
         "url"
       ],
       "type": "object"
+    },
+    "RequestCompressionSupport": {
+      "description": "Request-body encodings a model provider's endpoint decodes.",
+      "oneOf": [
+        {
+          "description": "Send request bodies uncompressed.",
+          "enum": [
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Send Responses request bodies zstd-compressed (`Content-Encoding: zstd`).",
+          "enum": [
+            "zstd"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "ResponseProcessMode": {
       "oneOf": [
@@ -8232,6 +8259,13 @@
             "responses"
           ],
           "type": "string"
+        },
+        {
+          "description": "Google's native Gemini API (`models/{model}:streamGenerateContent`), keyed by API key. Angelo fork: see `codex-api/src/gemini`.",
+          "enum": [
+            "gemini"
+          ],
+          "type": "string"
         }
       ]
     },
@@ -8353,6 +8387,20 @@
         }
       ],
       "description": "Code Mode session settings."
+    },
+    "code_mode_forward_dynamic_tool_images": {
+      "description": "Dynamic tools whose images always reach the model in code mode. A script gets a tool's result as text and forwards its pictures with `image()`; the pictures a listed tool returns are also added to the cell's output when the script did not forward them, once per turn.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "code_mode_hold_dynamic_tools": {
+      "description": "Dynamic tools, by the exact name the model calls them, whose calls wait for something on the client's side (a background job, a person). While such a call is unanswered, a code-mode cell is kept open past its yield time instead of yielding to the model.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "compact_prompt": {
       "description": "Compact prompt used for history compaction.",
@@ -9615,6 +9663,13 @@
         }
       ],
       "description": "Sandbox configuration to apply if `sandbox` is `WorkspaceWrite`."
+    },
+    "serial_dynamic_tools": {
+      "description": "Dynamic tools, by the name the model calls them, that run one call at a time, as every dynamic tool did before Codex 0.164: a call waits while another call of the turn's tools is running instead of reaching the client beside it. For a client that answers its calls in order (each may wait for a person or a background job).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "service_tier": {
       "description": "Optional explicit service tier request id for new turns (for example `default`, `priority`, or `flex`; legacy `fast` also works).",

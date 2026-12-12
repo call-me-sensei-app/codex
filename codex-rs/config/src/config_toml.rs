@@ -533,6 +533,22 @@ pub struct ConfigToml {
     #[schemars(schema_with = "crate::schema::features_schema")]
     pub features: Option<FeaturesToml>,
 
+    /// Dynamic tools, by the exact name the model calls them, whose calls wait for something on
+    /// the client's side (a background job, a person). While such a call is unanswered, a
+    /// code-mode cell is kept open past its yield time instead of yielding to the model.
+    pub code_mode_hold_dynamic_tools: Option<Vec<String>>,
+
+    /// Dynamic tools whose images always reach the model in code mode. A script gets a tool's
+    /// result as text and forwards its pictures with `image()`; the pictures a listed tool returns
+    /// are also added to the cell's output when the script did not forward them, once per turn.
+    pub code_mode_forward_dynamic_tool_images: Option<Vec<String>>,
+
+    /// Dynamic tools, by the name the model calls them, that run one call at a time, as every
+    /// dynamic tool did before Codex 0.164: a call waits while another call of the turn's tools is
+    /// running instead of reaching the client beside it. For a client that answers its calls in
+    /// order (each may wait for a person or a background job).
+    pub serial_dynamic_tools: Option<Vec<String>>,
+
     /// Suppress warnings about unstable (under development) features.
     pub suppress_unstable_features_warning: Option<bool>,
 

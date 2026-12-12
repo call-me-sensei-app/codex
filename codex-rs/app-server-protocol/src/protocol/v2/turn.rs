@@ -141,6 +141,27 @@ pub enum CyberAccessProgram {
     DaybreakRed,
 }
 
+/// Minimum lifetime requested for the prompt cache entries a turn writes.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[ts(export_to = "v2/")]
+pub enum PromptCacheTtl {
+    #[serde(rename = "30m")]
+    #[ts(rename = "30m")]
+    ThirtyMinutes,
+    #[serde(rename = "12h")]
+    #[ts(rename = "12h")]
+    TwelveHours,
+}
+
+impl From<PromptCacheTtl> for codex_protocol::turn_input::PromptCacheTtl {
+    fn from(value: PromptCacheTtl) -> Self {
+        match value {
+            PromptCacheTtl::ThirtyMinutes => Self::ThirtyMinutes,
+            PromptCacheTtl::TwelveHours => Self::TwelveHours,
+        }
+    }
+}
+
 impl From<CyberAccessProgram> for CoreCyberAccessProgram {
     fn from(value: CyberAccessProgram) -> Self {
         match value {
@@ -313,6 +334,14 @@ pub struct TurnStartParams {
     #[experimental("turn/start.cyberAccessProgram")]
     #[ts(optional = nullable)]
     pub cyber_access_program: Option<CyberAccessProgram>,
+
+    /// EXPERIMENTAL - The minimum lifetime of the prompt cache entries this
+    /// turn writes (`prompt_cache_options.ttl` on its Responses requests), when
+    /// this request starts a new turn. Omitted sends none: the provider's
+    /// default. Does not change later turns or a turn being steered.
+    #[experimental("turn/start.promptCacheTtl")]
+    #[ts(optional = nullable)]
+    pub prompt_cache_ttl: Option<PromptCacheTtl>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
@@ -634,6 +663,69 @@ pub struct TurnDiffUpdatedNotification {
     pub thread_id: String,
     pub turn_id: String,
     pub diff: String,
+}
+
+/// Notification that inline images reached the model for the first time in this thread's
+/// session: they were in the input of a model request the provider consumed (it sent model
+/// output or `response.completed`; `response.created` alone is not enough, since the request can
+/// still fail after it). Each image is reported once, the first time a consumed request carries
+/// it; a request that fails before any output reports nothing.
+/// It carries hashes only, never image bytes.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ModelInputImagesNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    /// The provider's response ID for the consumed request, when it sent one.
+    pub response_id: Option<String>,
+    pub images: Vec<ModelInputImage>,
+}
+
+/// Angelo fork: the turn is sending its model request `request`, numbered from 0 in the order the
+/// turn sends them, as `item/tool/call`'s `modelStep` numbers them (a retried request is not
+/// announced again). Sent before the request's input is built: a tool result that reaches the turn
+/// after it can only be seen by a later request.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ModelRequestStartedNotification {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub request: u64,
+}
+
+/// One inline image in a consumed model request.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ModelInputImage {
+    /// ID of the conversation item carrying the image (a message or a tool call output).
+    pub item_id: Option<String>,
+    /// Call ID of the tool call output carrying the image; null for message images. In code
+    /// mode this is the `exec` call whose script forwarded the image.
+    pub call_id: Option<String>,
+    /// Position of the image in the item's content.
+    pub content_index: u32,
+    /// Lowercase hex SHA-256 of the image bytes the request carried.
+    pub sha256: String,
+    /// Lowercase hex SHA-256 of the bytes Codex received before it re-encoded the image (to
+    /// resize or convert it). Null when the request carried the received bytes unchanged, when
+    /// this session did not prepare the image, or when two different sources produced the same
+    /// prepared bytes and the image's placement does not tell which.
+    pub source_sha256: Option<String>,
+}
+
+impl From<codex_protocol::protocol::ModelInputImage> for ModelInputImage {
+    fn from(value: codex_protocol::protocol::ModelInputImage) -> Self {
+        Self {
+            item_id: value.item_id,
+            call_id: value.call_id,
+            content_index: value.content_index,
+            sha256: value.sha256,
+            source_sha256: value.source_sha256,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

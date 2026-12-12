@@ -86,6 +86,10 @@ pub(super) fn server_notification_thread_target(
         ServerNotification::HookCompleted(notification) => Some(notification.thread_id.as_str()),
         ServerNotification::TurnDiffUpdated(notification) => Some(notification.thread_id.as_str()),
         ServerNotification::TurnPlanUpdated(notification) => Some(notification.thread_id.as_str()),
+        ServerNotification::ModelInputImages(notification) => Some(notification.thread_id.as_str()),
+        ServerNotification::ModelRequestStarted(notification) => {
+            Some(notification.thread_id.as_str())
+        }
         ServerNotification::ItemStarted(notification) => Some(notification.thread_id.as_str()),
         ServerNotification::ItemGuardianApprovalReviewStarted(notification) => {
             Some(notification.thread_id.as_str())

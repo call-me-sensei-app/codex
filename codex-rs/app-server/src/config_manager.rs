@@ -192,8 +192,21 @@ impl ConfigManager {
         self
     }
 
+    /// The user config file that config writes target. Angelo fork: under `--ignore-user-config` the user config
+    /// is neither read nor written, so every write (config/value/write, config/batchWrite, provider setup)
+    /// refuses here instead of editing a file this process does not load.
     pub(crate) fn user_config_path(&self) -> std::io::Result<AbsolutePathBuf> {
+        if self.loader_overrides.ignore_user_config {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                codex_config::USER_CONFIG_IGNORED_MESSAGE,
+            ));
+        }
         self.loader_overrides.user_config_path(self.codex_home())
+    }
+
+    pub(crate) fn ignores_user_config(&self) -> bool {
+        self.loader_overrides.ignore_user_config
     }
 
     pub(crate) fn loader_overrides(&self) -> &LoaderOverrides {

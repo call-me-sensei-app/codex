@@ -121,6 +121,7 @@ use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InternalSessionSource;
+use codex_protocol::protocol::ModelRequestStartedEvent;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::PlanDeltaEvent;
 use codex_protocol::protocol::ReasoningContentDeltaEvent;
@@ -632,6 +633,16 @@ pub(crate) async fn run_turn(
                 .await?
             }
         };
+        // Angelo fork: number this model request among the turn's, so a dynamic tool call names
+        // the request that wrote it (ANGELO.md, "which model request wrote a tool call").
+        let (request, first) = step_context.begin_model_request();
+        if first {
+            sess.send_event(
+                &turn_context,
+                EventMsg::ModelRequestStarted(ModelRequestStartedEvent { request }),
+            )
+            .await;
+        }
         let sampling_request_result: CodexResult<_> = async {
             super::time_reminder::maybe_record_current_time_reminder(
                 sess.as_ref(),
@@ -2849,6 +2860,8 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         | EventMsg::RealtimeConversationClosed(_)
         | EventMsg::ModelReroute(_)
         | EventMsg::ModelVerification(_)
+        | EventMsg::ModelInputImages(_)
+        | EventMsg::ModelRequestStarted(_)
         | EventMsg::TurnModerationMetadata(_)
         | EventMsg::SafetyBuffering(_)
         | EventMsg::ContextCompacted(_)
@@ -3370,10 +3383,13 @@ async fn try_run_sampling_request(
             )
             .await
     };
-    let mut stream = match stream_request(prompt)
+    let stream = stream_request(Arc::clone(&prompt))
         .or_cancel(&cancellation_token)
-        .await?
-    {
+        .await?;
+    // After the request is out: a new picture's hash must not delay it. The prompt itself stays
+    // alive here (upstream keeps it for a guardian resampling retry of the same request).
+    let mut input_images = crate::model_input_images::request_images(&sess, &prompt.input);
+    let mut stream = match stream {
         Ok(stream) => stream,
         Err(error) => {
             if interrupt_at_boundary {
@@ -3425,6 +3441,11 @@ async fn try_run_sampling_request(
         plan_mode.then(|| PlanModeStreamState::new(unfinished_plan_id.clone()));
     let defer_streamed_turn_items_for_contributors =
         !sess.services.extensions.turn_item_contributors().is_empty();
+    // The request's new input images are reported once, on the first event that shows the
+    // provider consumed its input (model output or `response.completed`), never on
+    // `response.created` alone: `response.failed` can still follow it.
+    let mut input_images_reported = false;
+    let mut input_images_response_id: Option<String> = None;
     let receiving_span = trace_span!("receiving_stream");
     // Sending the request starts the first item, even before the first stream event arrives.
     let mut between_items = false;
@@ -3576,6 +3597,28 @@ async fn try_run_sampling_request(
         step_context
             .session_telemetry
             .record_responses(&handle_responses, &event);
+
+        if !input_images_reported {
+            match &event {
+                ResponseEvent::Created {
+                    response_id: Some(response_id),
+                } => input_images_response_id = Some(response_id.clone()),
+                ResponseEvent::Completed { response_id, .. } => {
+                    input_images_response_id.get_or_insert_with(|| response_id.clone());
+                }
+                _ => {}
+            }
+            if crate::model_input_images::event_shows_input_consumed(&event) {
+                input_images_reported = true;
+                crate::model_input_images::report_consumed_request(
+                    &sess,
+                    &turn_context,
+                    std::mem::take(&mut input_images),
+                    input_images_response_id.take(),
+                )
+                .await;
+            }
+        }
 
         match event {
             ResponseEvent::Created { response_id } => {

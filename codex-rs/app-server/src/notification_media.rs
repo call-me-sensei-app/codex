@@ -85,6 +85,9 @@ pub(crate) fn without_notification_media(notification: ServerNotification) -> Se
         | ServerNotification::HookCompleted(_)
         | ServerNotification::TurnDiffUpdated(_)
         | ServerNotification::TurnPlanUpdated(_)
+        // Hashes only: it carries no media.
+        | ServerNotification::ModelInputImages(_)
+        | ServerNotification::ModelRequestStarted(_)
         | ServerNotification::ItemGuardianApprovalReviewStarted(_)
         | ServerNotification::ItemGuardianApprovalReviewCompleted(_)
         | ServerNotification::StrictReviewRequired(_)

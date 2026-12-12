@@ -54,6 +54,7 @@ fn apply_user_plugin_config_edits_blocking(
     if edits.is_empty() {
         return Ok(());
     }
+    crate::ensure_user_config_writable()?;
 
     let config_path = codex_home.join(CONFIG_TOML_FILE);
     let write_paths = resolve_symlink_write_paths(&config_path)?;
