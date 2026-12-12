@@ -1004,8 +1004,14 @@ fn static_prefix_cache_ttl_follows_declared_capability_never_on_codex_backend() 
     let openai = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
 
     // No default anywhere: an explicit breakpoint changes what writes cost.
-    assert_eq!(openai.static_prefix_cache_ttl(/*uses_codex_backend_auth*/ false), None);
-    assert_eq!(declaring(None).static_prefix_cache_ttl(/*uses_codex_backend_auth*/ false), None);
+    assert_eq!(
+        openai.static_prefix_cache_ttl(/*uses_codex_backend_auth*/ false),
+        None
+    );
+    assert_eq!(
+        declaring(None).static_prefix_cache_ttl(/*uses_codex_backend_auth*/ false),
+        None
+    );
     assert_eq!(
         declaring(Some(PromptCacheTtl::TwelveHours))
             .static_prefix_cache_ttl(/*uses_codex_backend_auth*/ false),
@@ -1021,5 +1027,8 @@ fn static_prefix_cache_ttl_follows_declared_capability_never_on_codex_backend() 
     assert_eq!(PromptCacheTtl::ThirtyMinutes.as_wire(), "30m");
     let parsed: ModelProviderCapabilities =
         toml::from_str("prompt_cache_static_ttl = \"12h\"").expect("capabilities");
-    assert_eq!(parsed.prompt_cache_static_ttl, Some(PromptCacheTtl::TwelveHours));
+    assert_eq!(
+        parsed.prompt_cache_static_ttl,
+        Some(PromptCacheTtl::TwelveHours)
+    );
 }

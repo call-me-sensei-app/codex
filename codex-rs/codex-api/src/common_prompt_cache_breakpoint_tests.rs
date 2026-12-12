@@ -67,7 +67,8 @@ fn wire(request: &ResponsesApiRequest) -> Value {
 fn without_a_breakpoint_the_wire_form_is_the_request_s_own_serialization() {
     let request = request(opening(), None);
     let own = serde_json::to_string(&request).expect("request");
-    let on_the_wire = serde_json::to_string(&ResponseCreateWsRequest::from(&request)).expect("wire");
+    let on_the_wire =
+        serde_json::to_string(&ResponseCreateWsRequest::from(&request)).expect("wire");
     assert_eq!(on_the_wire, own, "same bytes, same key order");
 }
 

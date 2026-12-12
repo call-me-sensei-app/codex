@@ -350,9 +350,9 @@ impl Serialize for WireInput<'_> {
     {
         use serde::ser::Error as _;
         use serde::ser::SerializeSeq;
-        let marked = self
-            .breakpoint
-            .and_then(|breakpoint| static_prefix_breakpoint_index(self.items).map(|at| (at, breakpoint)));
+        let marked = self.breakpoint.and_then(|breakpoint| {
+            static_prefix_breakpoint_index(self.items).map(|at| (at, breakpoint))
+        });
         let mut sequence = serializer.serialize_seq(Some(self.items.len()))?;
         for (index, item) in self.items.iter().enumerate() {
             match marked {
@@ -461,7 +461,11 @@ impl Serialize for ResponseCreateWsRequest<'_> {
         state.serialize_field("model", self.model)?;
         state.serialize_field("stream", &self.stream)?;
         optional(&mut state, "service_tier", self.service_tier)?;
-        optional(&mut state, "previous_response_id", self.previous_response_id.as_ref())?;
+        optional(
+            &mut state,
+            "previous_response_id",
+            self.previous_response_id.as_ref(),
+        )?;
         state.serialize_field(
             "input",
             &WireInput {
@@ -481,7 +485,11 @@ impl Serialize for ResponseCreateWsRequest<'_> {
         optional(&mut state, "generate", self.generate.as_ref())?;
         optional(&mut state, "client_metadata", self.client_metadata.as_ref())?;
         optional(&mut state, "access_programs", self.access_programs.as_ref())?;
-        optional(&mut state, "prompt_cache_options", self.prompt_cache_options)?;
+        optional(
+            &mut state,
+            "prompt_cache_options",
+            self.prompt_cache_options,
+        )?;
         state.end()
     }
 }

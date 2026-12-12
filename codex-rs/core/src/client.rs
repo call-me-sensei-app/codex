@@ -1902,8 +1902,9 @@ impl ResponsesHttpExecutor<'_> {
             )?;
             request.prompt_cache_options =
                 self.client.prompt_cache_options(client_setup.auth.as_ref());
-            request.prompt_cache_breakpoint =
-                self.client.prompt_cache_breakpoint(client_setup.auth.as_ref());
+            request.prompt_cache_breakpoint = self
+                .client
+                .prompt_cache_breakpoint(client_setup.auth.as_ref());
             self.client
                 .prepare_response_items_for_request(&mut request.input);
             if crate::guardian::is_basic_session_source(&self.client.state.session_source) {
@@ -2073,8 +2074,9 @@ impl ModelClientSession {
                     self.client.prompt_cache_options(client_setup.auth.as_ref());
             }
             // A warm-up carries it too: it writes the opening that later continuations reuse.
-            request.prompt_cache_breakpoint =
-                self.client.prompt_cache_breakpoint(client_setup.auth.as_ref());
+            request.prompt_cache_breakpoint = self
+                .client
+                .prompt_cache_breakpoint(client_setup.auth.as_ref());
             let mut websocket_metadata = responses_metadata.clone();
             websocket_metadata.routing_hint = self.client.build_routing_hint_header(
                 client_setup.auth.as_ref(),

@@ -72,7 +72,8 @@ async fn two_turns(
                 text_elements: Vec::new(),
             }]))
             .await?;
-        let event = wait_for_event(&codex, |ev| matches!(ev, EventMsg::RawResponseCompleted(_))).await;
+        let event =
+            wait_for_event(&codex, |ev| matches!(ev, EventMsg::RawResponseCompleted(_))).await;
         if let EventMsg::RawResponseCompleted(event) = event {
             reported.push(
                 event
@@ -91,7 +92,8 @@ async fn two_turns(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn declared_provider_compares_each_request_with_the_previous_response() -> anyhow::Result<()> {
+async fn declared_provider_compares_each_request_with_the_previous_response() -> anyhow::Result<()>
+{
     skip_if_no_network!(Ok(()));
 
     let (sent, reported) = two_turns(/*chatgpt_auth*/ false, Some(Some(true))).await?;
