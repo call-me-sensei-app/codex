@@ -19,6 +19,7 @@ use super::tools::ToolKind;
 use super::tools::ToolTable;
 use crate::common::ResponseEvent;
 use crate::error::ApiError;
+use crate::sse::FastEventStream;
 use crate::telemetry::SseTelemetry;
 use codex_client::ByteStream;
 use codex_protocol::error::ResponseIncompleteError;
@@ -26,9 +27,10 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ReasoningItemReasoningSummary;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TokenUsage;
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
+use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -83,6 +85,7 @@ impl GeminiStreamState {
     }
 
     /// Events for one parsed chunk.
+    #[cfg(test)]
     pub(crate) fn on_chunk(&mut self, chunk: &Value) -> Result<Vec<ResponseEvent>, ApiError> {
         if let Some(error) = chunk.get("error") {
             return Err(stream_error(error));
@@ -135,6 +138,7 @@ impl GeminiStreamState {
         Ok(events)
     }
 
+    #[cfg(test)]
     fn on_part(&mut self, part: &Value, events: &mut Vec<ResponseEvent>) {
         let signature = part
             .get("thoughtSignature")
@@ -353,6 +357,7 @@ impl GeminiStreamState {
 /// Codex token usage from Gemini `usageMetadata`. Gemini's prompt count includes the cached
 /// tokens, as Codex's input count does; its thinking tokens are billed as output and are counted
 /// in Codex's output and reasoning counts.
+#[cfg(test)]
 pub(crate) fn token_usage(usage: &Value) -> TokenUsage {
     let count = |key: &str| usage.get(key).and_then(Value::as_i64).unwrap_or(0);
     let input_tokens = count("promptTokenCount") + count("toolUsePromptTokenCount");
@@ -414,6 +419,214 @@ fn message_item(text: String) -> ResponseItem {
     }
 }
 
+/// Typed Gemini SSE chunk for allocation-light streaming without building an intermediate
+/// `serde_json::Value` tree on every text/thought delta.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiChunkWire<'a> {
+    error: Option<Value>,
+    #[serde(borrow)]
+    response_id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    prompt_feedback: Option<GeminiPromptFeedbackWire<'a>>,
+    usage_metadata: Option<GeminiUsageMetadataWire>,
+    #[serde(borrow)]
+    candidates: Option<Vec<GeminiCandidateWire<'a>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiPromptFeedbackWire<'a> {
+    #[serde(borrow)]
+    block_reason: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiUsageMetadataWire {
+    prompt_token_count: Option<i64>,
+    tool_use_prompt_token_count: Option<i64>,
+    thoughts_token_count: Option<i64>,
+    candidates_token_count: Option<i64>,
+    total_token_count: Option<i64>,
+    cached_content_token_count: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiCandidateWire<'a> {
+    #[serde(borrow)]
+    content: Option<GeminiContentWire<'a>>,
+    #[serde(borrow)]
+    finish_reason: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    finish_message: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct GeminiContentWire<'a> {
+    #[serde(borrow)]
+    parts: Option<Vec<GeminiPartWire<'a>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiPartWire<'a> {
+    #[serde(borrow)]
+    text: Option<Cow<'a, str>>,
+    thought: Option<bool>,
+    #[serde(borrow)]
+    thought_signature: Option<Cow<'a, str>>,
+    function_call: Option<Value>,
+}
+
+impl GeminiStreamState {
+    pub(crate) fn on_chunk_str(
+        &mut self,
+        json: &str,
+    ) -> Result<Result<Vec<ResponseEvent>, ApiError>, serde_json::Error> {
+        let chunk: GeminiChunkWire<'_> = serde_json::from_str(json)?;
+        Ok(self.on_chunk_wire(chunk))
+    }
+
+    fn on_chunk_wire(&mut self, chunk: GeminiChunkWire<'_>) -> Result<Vec<ResponseEvent>, ApiError> {
+        if let Some(error) = chunk.error.as_ref() {
+            return Err(stream_error(error));
+        }
+        let mut events = Vec::new();
+        if let Some(response_id) = chunk.response_id {
+            self.response_id
+                .get_or_insert_with(|| response_id.into_owned());
+        }
+        if !self.created_sent {
+            self.created_sent = true;
+            events.push(ResponseEvent::Created {
+                response_id: self.response_id.clone(),
+            });
+        }
+        if let Some(reason) = chunk
+            .prompt_feedback
+            .and_then(|feedback| feedback.block_reason)
+        {
+            return Err(ApiError::InvalidPrompt {
+                message: format!("Gemini blocked the prompt ({reason})"),
+            });
+        }
+        if let Some(usage) = chunk.usage_metadata {
+            let input_tokens = usage.prompt_token_count.unwrap_or(0)
+                + usage.tool_use_prompt_token_count.unwrap_or(0);
+            let reasoning_output_tokens = usage.thoughts_token_count.unwrap_or(0);
+            let output_tokens =
+                usage.candidates_token_count.unwrap_or(0) + reasoning_output_tokens;
+            let total_tokens = match usage.total_token_count.unwrap_or(0) {
+                0 => input_tokens + output_tokens,
+                total => total,
+            };
+            self.usage = Some(TokenUsage {
+                input_tokens,
+                cached_input_tokens: usage.cached_content_token_count.unwrap_or(0),
+                cache_write_input_tokens: 0,
+                output_tokens,
+                reasoning_output_tokens,
+                total_tokens,
+                codex_rollout_budget_units: None,
+            });
+        }
+        let Some(candidate) = chunk.candidates.and_then(|mut c| c.drain(..).next()) else {
+            return Ok(events);
+        };
+        if let Some(parts) = candidate.content.and_then(|content| content.parts) {
+            for part in parts {
+                self.on_part_wire(part, &mut events);
+            }
+        }
+        if let Some(reason) = candidate.finish_reason {
+            self.finish_reason = Some(reason.into_owned());
+        }
+        if let Some(message) = candidate.finish_message {
+            self.finish_message = Some(message.into_owned());
+        }
+        Ok(events)
+    }
+
+    fn on_part_wire(&mut self, part: GeminiPartWire<'_>, events: &mut Vec<ResponseEvent>) {
+        let signature = part
+            .thought_signature
+            .filter(|sig| !sig.is_empty())
+            .map(Cow::into_owned);
+        if let Some(call) = part.function_call.as_ref() {
+            self.close_message(events);
+            let mut signature = signature;
+            if let Some(reasoning) = self.reasoning.as_mut()
+                && reasoning.signature.is_none()
+                && signature.is_some()
+            {
+                reasoning.signature = signature.take();
+            }
+            self.close_reasoning(events);
+            if let Some(signature) = signature {
+                events.push(signature_item(&signature, Binding::Next));
+            }
+            events.push(ResponseEvent::OutputItemDone(self.call_item(call)));
+            return;
+        }
+        let Some(text) = part.text else {
+            debug!("Gemini wire skips a part it does not map");
+            if let Some(signature) = signature {
+                self.close_open_items(events);
+                events.push(signature_item(&signature, Binding::Previous));
+            }
+            return;
+        };
+        if part.thought == Some(true) {
+            self.close_message(events);
+            let reasoning = match self.reasoning.as_mut() {
+                Some(reasoning) => reasoning,
+                None => {
+                    events.push(ResponseEvent::OutputItemAdded(reasoning_item(
+                        String::new(),
+                        None,
+                    )));
+                    self.reasoning.insert(OpenReasoning::default())
+                }
+            };
+            if !text.is_empty() {
+                reasoning.text.push_str(&text);
+                events.push(ResponseEvent::ReasoningSummaryDelta {
+                    delta: text.into_owned(),
+                    summary_index: 0,
+                });
+            }
+            if let Some(signature) = signature {
+                reasoning.signature = Some(signature);
+            }
+            return;
+        }
+        if text.is_empty() && self.message.is_none() {
+            if let Some(signature) = signature {
+                self.close_open_items(events);
+                events.push(signature_item(&signature, Binding::Previous));
+            }
+            return;
+        }
+        self.close_reasoning(events);
+        let message = match self.message.as_mut() {
+            Some(message) => message,
+            None => {
+                events.push(ResponseEvent::OutputItemAdded(message_item(String::new())));
+                self.message.insert(OpenMessage::default())
+            }
+        };
+        if !text.is_empty() {
+            message.text.push_str(&text);
+            events.push(ResponseEvent::OutputTextDelta(text.into_owned()));
+        }
+        if let Some(signature) = signature {
+            message.signature = Some(signature);
+        }
+    }
+}
+
 /// Reads the SSE body, sending events to `tx_event` until the response ends, fails, goes idle
 /// for `idle_timeout`, or the consumer goes away.
 pub(crate) async fn process_sse(
@@ -423,7 +636,7 @@ pub(crate) async fn process_sse(
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn SseTelemetry>>,
 ) {
-    let mut stream = stream.eventsource();
+    let mut stream = FastEventStream::new(stream);
     loop {
         let start = Instant::now();
         let response = tokio::select! {
@@ -475,8 +688,8 @@ pub(crate) async fn process_sse(
         if sse.data.trim().is_empty() {
             continue;
         }
-        let chunk: Value = match serde_json::from_str(&sse.data) {
-            Ok(chunk) => chunk,
+        let chunk_res = match state.on_chunk_str(&sse.data) {
+            Ok(res) => res,
             Err(err) => {
                 debug!(
                     error_line = err.line(),
@@ -486,7 +699,7 @@ pub(crate) async fn process_sse(
                 continue;
             }
         };
-        match state.on_chunk(&chunk) {
+        match chunk_res {
             Ok(events) => {
                 for event in events {
                     if tx_event.send(Ok(event)).await.is_err() {

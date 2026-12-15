@@ -19,7 +19,6 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ModelVerification;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TurnModerationMetadataEvent;
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use http::header::TRANSFER_ENCODING;
 use serde::Deserialize;
@@ -630,14 +629,14 @@ pub async fn process_sse(
 }
 
 async fn process_sse_with_treatment(
-    mut body: ByteStream,
+    body: ByteStream,
     tx_event: mpsc::Sender<Result<ResponseEvent, ApiError>>,
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     safety_buffering_treatment: SafetyBufferingTreatment,
     chunked: bool,
 ) {
-    let mut stream = (&mut body).eventsource();
+    let mut stream = super::FastEventStream::new(body);
     let mut last_server_model: Option<String> = None;
 
     loop {
@@ -731,7 +730,7 @@ async fn process_sse_with_treatment(
     }
 
     drop(tx_event);
-    drop(stream);
+    let mut body = stream.into_inner();
     if chunked {
         // The event channel is closed. Let HTTP/1.1 consume a late terminator
         // and return the socket to the pool. The parser may already have buffered

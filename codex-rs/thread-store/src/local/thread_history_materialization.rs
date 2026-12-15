@@ -238,39 +238,39 @@ fn read_projection_batches(
             line_start_offset = line_end_offset;
             continue;
         }
-        let value = match serde_json::from_slice::<serde_json::Value>(&line_bytes) {
-            Ok(value) => value,
-            Err(err) => {
-                warn!(
-                    thread_id = %thread_id,
-                    rollout_path = %rollout_path.display(),
-                    line_start_byte_offset = line_start_offset,
-                    line_end_byte_offset = line_end_offset,
-                    expected_ordinal = next_ordinal,
-                    error = %err,
-                    "skipping malformed rollout line during projection"
-                );
-                record_projection_anomaly(ProjectionAnomaly::MalformedJson);
-                next_offset = line_end_offset;
-                line_start_offset = line_end_offset;
-                continue;
-            }
-        };
-        let raw_ordinal = value.get("ordinal").and_then(serde_json::Value::as_u64);
-        let line = match codex_rollout::decode_rollout_line(value) {
+        let line = match codex_rollout::parse_rollout_line_bytes(&line_bytes) {
             Ok(line) => line,
             Err(err) => {
-                warn!(
-                    thread_id = %thread_id,
-                    rollout_path = %rollout_path.display(),
-                    line_start_byte_offset = line_start_offset,
-                    line_end_byte_offset = line_end_offset,
-                    expected_ordinal = next_ordinal,
-                    line_ordinal = ?raw_ordinal,
-                    error = %err,
-                    "skipping unknown rollout line during projection"
-                );
-                record_projection_anomaly(ProjectionAnomaly::UnknownLine);
+                // Classify malformed JSON vs unknown rollout line only on the error path so
+                // valid records never allocate an intermediate `serde_json::Value` tree.
+                match serde_json::from_slice::<serde_json::Value>(&line_bytes) {
+                    Err(json_err) => {
+                        warn!(
+                            thread_id = %thread_id,
+                            rollout_path = %rollout_path.display(),
+                            line_start_byte_offset = line_start_offset,
+                            line_end_byte_offset = line_end_offset,
+                            expected_ordinal = next_ordinal,
+                            error = %json_err,
+                            "skipping malformed rollout line during projection"
+                        );
+                        record_projection_anomaly(ProjectionAnomaly::MalformedJson);
+                    }
+                    Ok(value) => {
+                        let raw_ordinal = value.get("ordinal").and_then(serde_json::Value::as_u64);
+                        warn!(
+                            thread_id = %thread_id,
+                            rollout_path = %rollout_path.display(),
+                            line_start_byte_offset = line_start_offset,
+                            line_end_byte_offset = line_end_offset,
+                            expected_ordinal = next_ordinal,
+                            line_ordinal = ?raw_ordinal,
+                            error = %err,
+                            "skipping unknown rollout line during projection"
+                        );
+                        record_projection_anomaly(ProjectionAnomaly::UnknownLine);
+                    }
+                }
                 // Unknown records only advance the byte checkpoint. A writer that could not
                 // decode this line may have reused its ordinal, so let the next decoded line
                 // resolve reuse versus a gap.

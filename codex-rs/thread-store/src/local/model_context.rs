@@ -150,10 +150,15 @@ pub(super) async fn load_for_fork(
     if session_meta.meta.multi_agent_version.is_none() {
         // Recover only the runtime version before applying the fork cutoff. Stop at the
         // newest version-bearing context instead of retaining the source's full replay.
-        let (version, _) = scan_lineage(lineage.clone(), /*state*/ None, |version, item| {
-            *version = codex_rollout::resume_multi_agent_version(&item);
-            version.is_some()
-        })
+        let (version, _) = scan_lineage(
+            lineage.clone(),
+            Some(&["turn_context", "compacted", "session_meta"]),
+            /*state*/ None,
+            |version, item| {
+                *version = codex_rollout::resume_multi_agent_version(&item);
+                version.is_some()
+            },
+        )
         .await?;
         session_meta.meta.multi_agent_version = version;
     }
@@ -190,9 +195,12 @@ type ScannedSegments = Vec<(std::path::PathBuf, usize)>;
 async fn scan_stored_context(
     lineage: RolloutLineage,
 ) -> ThreadStoreResult<(Vec<RolloutItem>, ScannedSegments)> {
-    let (scan, segments) = scan_lineage(lineage, ModelContextScan::default(), |scan, item| {
-        scan.push(item) == ModelContextScanProgress::Complete
-    })
+    let (scan, segments) = scan_lineage(
+        lineage,
+        /*line_types*/ None,
+        ModelContextScan::default(),
+        |scan, item| scan.push(item) == ModelContextScanProgress::Complete,
+    )
     .await?;
     Ok((scan.finish(), segments))
 }
@@ -201,6 +209,7 @@ async fn scan_stored_context(
 /// Each scan honors the same frozen offsets and cancellation signal.
 async fn scan_lineage<T: Send + 'static>(
     lineage: RolloutLineage,
+    line_types: Option<&'static [&'static str]>,
     mut state: T,
     mut visit: impl FnMut(&mut T, RolloutItem) -> bool + Send + 'static,
 ) -> ThreadStoreResult<(T, ScannedSegments)> {
@@ -214,7 +223,10 @@ async fn scan_lineage<T: Send + 'static>(
                 Some(end) => ReverseJsonlScanner::new_at(file, end.end_byte_offset)?,
                 None => ReverseJsonlScanner::new(file)?,
             };
-            while let Some(outcome) = scanner.scan_next_rollout_line()? {
+            while let Some(outcome) = match line_types {
+                Some(types) => scanner.scan_next_rollout_line_of_types(types)?,
+                None => scanner.scan_next_rollout_line()?,
+            } {
                 let ScanOutcome::Parsed(line) = outcome else {
                     continue;
                 };

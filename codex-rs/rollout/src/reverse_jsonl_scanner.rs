@@ -4,7 +4,6 @@ use std::io::Seek;
 use std::io::SeekFrom;
 
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 
 use crate::RolloutLine;
 
@@ -25,7 +24,11 @@ pub struct ReverseJsonlScanner<R> {
     next_chunk_end: u64,
     chunk_position: usize,
     chunk: Vec<u8>,
-    record_reversed: Vec<u8>,
+    /// Trailing chunks (stored tail-first) when a single JSONL line spans >1 read chunk.
+    /// Empty on the common single-chunk path so lines are borrowed directly in forward order.
+    pending_chunks: Vec<Vec<u8>>,
+    pending_bytes: usize,
+    assembled: Vec<u8>,
     max_record_bytes: Option<usize>,
     discarding_oversized_record: bool,
 }
@@ -56,7 +59,9 @@ where
             next_chunk_end: end_byte_offset,
             chunk_position: 0,
             chunk: vec![0; READ_CHUNK_SIZE],
-            record_reversed: Vec::new(),
+            pending_chunks: Vec::new(),
+            pending_bytes: 0,
+            assembled: Vec::new(),
             max_record_bytes: None,
             discarding_oversized_record: false,
         })
@@ -68,14 +73,24 @@ where
         self
     }
 
-    /// Scans the next nonblank record.
+    fn clear_pending(&mut self) {
+        self.pending_chunks.clear();
+        self.pending_bytes = 0;
+    }
+
+    fn exceeds_limit(&self, added: usize) -> bool {
+        self.max_record_bytes.is_some_and(|max_record_bytes| {
+            self.pending_bytes.saturating_add(added) > max_record_bytes
+        })
+    }
+
+    /// Scans the next nonblank raw line slice in forward byte order and applies `parse`.
     ///
-    /// I/O failures are returned as [`Err`]. Invalid JSON records are returned as
-    /// [`ScanOutcome::Rejected`], and the scanner remains usable.
-    pub fn scan_next<T>(&mut self) -> io::Result<Option<ScanOutcome<T>>>
-    where
-        T: DeserializeOwned,
-    {
+    /// If `parse` returns `None`, the scanner continues to the preceding line.
+    fn scan_next_raw_with<O>(
+        &mut self,
+        mut parse: impl FnMut(&[u8]) -> Option<O>,
+    ) -> io::Result<Option<O>> {
         loop {
             if self.chunk_position == 0 {
                 if self.next_chunk_end == 0 {
@@ -83,7 +98,19 @@ where
                         self.discarding_oversized_record = false;
                         return Ok(None);
                     }
-                    return Ok(self.finish_record());
+                    if self.pending_chunks.is_empty() {
+                        return Ok(None);
+                    }
+                    self.assembled.clear();
+                    self.assembled.reserve(self.pending_bytes);
+                    for part in self.pending_chunks.drain(..).rev() {
+                        self.assembled.extend_from_slice(&part);
+                    }
+                    self.pending_bytes = 0;
+                    if self.assembled.iter().all(u8::is_ascii_whitespace) {
+                        return Ok(None);
+                    }
+                    return Ok(parse(&self.assembled));
                 }
 
                 let read_size = usize::try_from(self.next_chunk_end.min(READ_CHUNK_SIZE as u64))
@@ -96,34 +123,52 @@ where
 
             let chunk = &self.chunk[..self.chunk_position];
             if let Some(newline_position) = memchr::memrchr(b'\n', chunk) {
-                let fragment = &chunk[newline_position + 1..];
-                if !self.discarding_oversized_record {
-                    if self.max_record_bytes.is_some_and(|max_record_bytes| {
-                        self.record_reversed.len().saturating_add(fragment.len()) > max_record_bytes
-                    }) {
-                        self.record_reversed.clear();
-                        self.discarding_oversized_record = true;
-                    } else {
-                        self.record_reversed.extend(fragment.iter().rev().copied());
-                    }
-                }
+                let fragment_start = newline_position + 1;
+                let fragment_end = self.chunk_position;
+                let fragment_len = fragment_end - fragment_start;
                 self.chunk_position = newline_position;
+
                 if self.discarding_oversized_record {
                     self.discarding_oversized_record = false;
                     continue;
                 }
-                if let Some(outcome) = self.finish_record() {
-                    return Ok(Some(outcome));
+                if self.exceeds_limit(fragment_len) {
+                    self.clear_pending();
+                    continue;
+                }
+
+                if self.pending_chunks.is_empty() {
+                    let fragment = &self.chunk[fragment_start..fragment_end];
+                    if fragment.iter().all(u8::is_ascii_whitespace) {
+                        continue;
+                    }
+                    if let Some(outcome) = parse(fragment) {
+                        return Ok(Some(outcome));
+                    }
+                } else {
+                    self.assembled.clear();
+                    self.assembled.reserve(fragment_len + self.pending_bytes);
+                    self.assembled
+                        .extend_from_slice(&self.chunk[fragment_start..fragment_end]);
+                    for part in self.pending_chunks.drain(..).rev() {
+                        self.assembled.extend_from_slice(&part);
+                    }
+                    self.pending_bytes = 0;
+                    if self.assembled.iter().all(u8::is_ascii_whitespace) {
+                        continue;
+                    }
+                    if let Some(outcome) = parse(&self.assembled) {
+                        return Ok(Some(outcome));
+                    }
                 }
             } else {
                 if !self.discarding_oversized_record {
-                    if self.max_record_bytes.is_some_and(|max_record_bytes| {
-                        self.record_reversed.len().saturating_add(chunk.len()) > max_record_bytes
-                    }) {
-                        self.record_reversed.clear();
+                    if self.exceeds_limit(chunk.len()) {
+                        self.clear_pending();
                         self.discarding_oversized_record = true;
-                    } else {
-                        self.record_reversed.extend(chunk.iter().rev().copied());
+                    } else if !chunk.is_empty() {
+                        self.pending_bytes += chunk.len();
+                        self.pending_chunks.push(chunk.to_vec());
                     }
                 }
                 self.chunk_position = 0;
@@ -131,32 +176,57 @@ where
         }
     }
 
-    /// Scans the next rollout record through the canonical persisted JSON decoder.
-    pub fn scan_next_rollout_line(&mut self) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
-        Ok(self.scan_next::<Value>()?.map(|outcome| match outcome {
-            ScanOutcome::Parsed(value) => match crate::decode_rollout_line(value) {
-                Ok(line) => ScanOutcome::Parsed(line),
-                Err(error) => ScanOutcome::Rejected(error),
-            },
-            ScanOutcome::Rejected(error) => ScanOutcome::Rejected(error),
-        }))
-    }
-
-    fn finish_record<T>(&mut self) -> Option<ScanOutcome<T>>
+    /// Scans the next nonblank record.
+    ///
+    /// I/O failures are returned as [`Err`]. Invalid JSON records are returned as
+    /// [`ScanOutcome::Rejected`], and the scanner remains usable.
+    pub fn scan_next<T>(&mut self) -> io::Result<Option<ScanOutcome<T>>>
     where
         T: DeserializeOwned,
     {
-        self.record_reversed.reverse();
-        let outcome = if self.record_reversed.iter().all(u8::is_ascii_whitespace) {
-            None
-        } else {
-            Some(match serde_json::from_slice::<T>(&self.record_reversed) {
+        self.scan_next_raw_with(|bytes| {
+            Some(match serde_json::from_slice::<T>(bytes) {
                 Ok(value) => ScanOutcome::Parsed(value),
                 Err(error) => ScanOutcome::Rejected(error),
             })
-        };
-        self.record_reversed.clear();
-        outcome
+        })
+    }
+
+    /// Scans the next rollout record through the canonical persisted JSON decoder.
+    pub fn scan_next_rollout_line(&mut self) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
+        self.scan_next_raw_with(|bytes| {
+            Some(match crate::parse_rollout_line_bytes(bytes) {
+                Ok(line) => ScanOutcome::Parsed(line),
+                Err(error) => ScanOutcome::Rejected(error),
+            })
+        })
+    }
+
+    /// Scans backwards for the next rollout record whose `"type"` matches one of `wanted_types`,
+    /// skipping full JSON deserialization of non-matching records (such as large `response_item`
+    /// lines carrying inline base64 images).
+    pub fn scan_next_rollout_line_of_types(
+        &mut self,
+        wanted_types: &[&str],
+    ) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
+        #[derive(serde::Deserialize)]
+        struct TypeProbe<'a> {
+            #[serde(rename = "type", borrow)]
+            item_type: Option<std::borrow::Cow<'a, str>>,
+        }
+
+        self.scan_next_raw_with(|bytes| {
+            if let Ok(probe) = serde_json::from_slice::<TypeProbe<'_>>(bytes)
+                && let Some(item_type) = probe.item_type.as_deref()
+                && !wanted_types.contains(&item_type)
+            {
+                return None;
+            }
+            Some(match crate::parse_rollout_line_bytes(bytes) {
+                Ok(line) => ScanOutcome::Parsed(line),
+                Err(error) => ScanOutcome::Rejected(error),
+            })
+        })
     }
 }
 
