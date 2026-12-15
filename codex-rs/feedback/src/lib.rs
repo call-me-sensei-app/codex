@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::collections::VecDeque;
 use std::collections::btree_map::Entry;
 use std::fs;
 use std::io::Read;
@@ -261,6 +260,18 @@ impl CodexFeedback {
                     .with_target("codex_otel.log_only", LevelFilter::OFF)
                     .with_target("codex_http_client::transport", LevelFilter::DEBUG)
                     .with_target("codex_api::sse", LevelFilter::DEBUG)
+                    .with_target("codex_api::gemini::stream", LevelFilter::DEBUG)
+                    .with_target("codex_app_server::outgoing_message", LevelFilter::DEBUG)
+                    // Keep noisy transport/DB internals aligned with `log_db::default_filter`
+                    // so per-frame/per-query TRACE logs do not evict useful diagnostics or
+                    // burn CPU formatting into the feedback ring.
+                    .with_target("h2", LevelFilter::WARN)
+                    .with_target("hyper_util", LevelFilter::WARN)
+                    .with_target("sqlx::", LevelFilter::OFF)
+                    .with_target("sqlx_core::", LevelFilter::OFF)
+                    .with_target("sqlx_sqlite::", LevelFilter::OFF)
+                    .with_target("tokio::", LevelFilter::INFO)
+                    .with_target("runtime::", LevelFilter::INFO)
                     // `tracing-log` checks legacy log records against their original
                     // target before re-emitting them as `log`; tungstenite TRACE
                     // includes full websocket frames and authenticated handshakes.
@@ -331,58 +342,138 @@ impl<'a> MakeWriter<'a> for FeedbackMakeWriter {
     fn make_writer(&'a self) -> Self::Writer {
         FeedbackWriter {
             inner: self.inner.clone(),
+            line_buf: Vec::with_capacity(256),
         }
     }
 }
 
 pub struct FeedbackWriter {
     inner: Arc<FeedbackInner>,
+    line_buf: Vec<u8>,
 }
 
-impl Write for FeedbackWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+impl FeedbackWriter {
+    fn flush_line_buf(&mut self) -> io::Result<()> {
+        if self.line_buf.is_empty() {
+            return Ok(());
+        }
         let mut guard = self.inner.ring.lock().map_err(|_| io::ErrorKind::Other)?;
-        guard.push_bytes(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
+        guard.push_bytes(&self.line_buf);
+        self.line_buf.clear();
         Ok(())
     }
 }
 
+impl Write for FeedbackWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        // Buffer small fragments produced by `tracing_subscriber::fmt` so each formatted
+        // event takes the ring mutex once on Drop (or on large chunks) instead of ~15x.
+        if self.line_buf.len().saturating_add(buf.len()) > 4096 {
+            self.flush_line_buf()?;
+            if buf.len() > 4096 {
+                let mut guard = self.inner.ring.lock().map_err(|_| io::ErrorKind::Other)?;
+                guard.push_bytes(buf);
+                return Ok(buf.len());
+            }
+        }
+        self.line_buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flush_line_buf()
+    }
+}
+
+impl Drop for FeedbackWriter {
+    fn drop(&mut self) {
+        let _ = self.flush_line_buf();
+    }
+}
+
+/// Fixed-cap circular byte buffer using bulk `copy_from_slice` (`memcpy`) instead of
+/// `VecDeque::extend`'s byte-by-byte iterator writes, and allocating lazily on first write.
 struct RingBuffer {
     max: usize,
-    buf: VecDeque<u8>,
+    buf: Vec<u8>,
+    write_pos: usize,
+    full: bool,
 }
 
 impl RingBuffer {
     fn new(capacity: usize) -> Self {
         Self {
             max: capacity,
-            buf: VecDeque::with_capacity(capacity),
+            buf: Vec::new(),
+            write_pos: 0,
+            full: false,
         }
     }
 
     fn push_bytes(&mut self, data: &[u8]) {
-        if data.is_empty() {
+        if data.is_empty() || self.max == 0 {
             return;
         }
 
-        // If the incoming chunk is larger than capacity, keep only the trailing bytes.
+        // If the incoming chunk is at least capacity, keep only the trailing `self.max` bytes.
         if data.len() >= self.max {
-            self.buf.clear();
             let start = data.len() - self.max;
-            self.buf.extend(data[start..].iter().copied());
+            if self.buf.len() < self.max {
+                self.buf.clear();
+                self.buf.extend_from_slice(&data[start..]);
+            } else {
+                self.buf[..self.max].copy_from_slice(&data[start..]);
+            }
+            self.write_pos = 0;
+            self.full = true;
             return;
         }
 
-        self.buf.retain_back(self.max - data.len());
-        self.buf.extend(data.iter().copied());
+        if !self.full {
+            let avail = self.max - self.buf.len();
+            if data.len() <= avail {
+                self.buf.extend_from_slice(data);
+                if self.buf.len() == self.max {
+                    self.write_pos = 0;
+                    self.full = true;
+                }
+                return;
+            }
+            // Fill the tail up to `self.max`, then wrap remaining bytes to the start.
+            self.buf.extend_from_slice(&data[..avail]);
+            let rest = &data[avail..];
+            self.buf[..rest.len()].copy_from_slice(rest);
+            self.write_pos = rest.len();
+            self.full = true;
+            return;
+        }
+
+        // Already full (`self.buf.len() == self.max`): overwrite in at most two `memcpy` calls.
+        let first = (self.max - self.write_pos).min(data.len());
+        self.buf[self.write_pos..self.write_pos + first].copy_from_slice(&data[..first]);
+        let rem = data.len() - first;
+        if rem > 0 {
+            self.buf[..rem].copy_from_slice(&data[first..]);
+            self.write_pos = rem;
+        } else {
+            self.write_pos += first;
+            if self.write_pos == self.max {
+                self.write_pos = 0;
+            }
+        }
     }
 
     fn snapshot_bytes(&self) -> Vec<u8> {
-        self.buf.iter().copied().collect()
+        if !self.full {
+            return self.buf.clone();
+        }
+        let mut out = Vec::with_capacity(self.max);
+        out.extend_from_slice(&self.buf[self.write_pos..]);
+        out.extend_from_slice(&self.buf[..self.write_pos]);
+        out
     }
 }
 

@@ -19,7 +19,6 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ModelVerification;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TurnModerationMetadataEvent;
-use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::Value;
@@ -617,7 +616,7 @@ async fn process_sse_with_treatment(
     telemetry: Option<Arc<dyn SseTelemetry>>,
     safety_buffering_treatment: SafetyBufferingTreatment,
 ) {
-    let mut stream = stream.eventsource();
+    let mut stream = super::FastEventStream::new(stream);
     let mut last_server_model: Option<String> = None;
 
     loop {

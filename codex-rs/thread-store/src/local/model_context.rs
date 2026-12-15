@@ -128,7 +128,11 @@ pub(super) async fn load_for_fork(
                     Some(end_byte_offset) => ReverseJsonlScanner::new_at(file, end_byte_offset)?,
                     None => ReverseJsonlScanner::new(file)?,
                 };
-                while let Some(outcome) = scanner.scan_next_rollout_line()? {
+                while let Some(outcome) = scanner.scan_next_rollout_line_of_types(&[
+                    "turn_context",
+                    "compacted",
+                    "session_meta",
+                ])? {
                     let ScanOutcome::Parsed(line) = outcome else {
                         continue;
                     };

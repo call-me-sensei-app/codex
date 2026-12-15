@@ -77,11 +77,78 @@ pub fn decode_rollout_line(value: Value) -> serde_json::Result<RolloutLine> {
 
 /// Parses a persisted JSONL rollout record through the canonical JSON decoder.
 pub fn parse_rollout_line(line: &str) -> serde_json::Result<RolloutLine> {
-    serde_json::from_str::<Value>(line).and_then(decode_rollout_line)
+    parse_rollout_line_bytes(line.as_bytes())
+}
+
+#[derive(serde::Deserialize)]
+struct RolloutLineEnvelope<'a> {
+    timestamp: String,
+    #[serde(default)]
+    ordinal: Option<u64>,
+    #[serde(rename = "type", borrow)]
+    item_type: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)]
+    payload: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    metadata: Option<&'a serde_json::value::RawValue>,
+}
+
+/// Fast single-pass decoder for persisted rollout lines that avoids allocating an intermediate
+/// `serde_json::Value` tree (and `IndexMap` / base64 image copies) for ordinary records while
+/// falling back to [`decode_rollout_line`] whenever an edge case (such as `arbitrary_precision`
+/// floats inside internally tagged enums or `id_allocation` / legacy audio metadata) arises.
+fn try_parse_rollout_line_fast(bytes: &[u8]) -> Option<RolloutLine> {
+    let env: RolloutLineEnvelope<'_> = serde_json::from_slice(bytes).ok()?;
+    let item_type = env.item_type.as_deref()?;
+    let payload = env.payload?.get();
+
+    let item = match item_type {
+        "response_item" => {
+            if payload.contains("\"id_allocation\"") {
+                return None;
+            }
+            let item: codex_protocol::models::ResponseItem = serde_json::from_str(payload).ok()?;
+            let metadata = match env.metadata {
+                Some(raw) => serde_json::from_str(raw.get()).ok()?,
+                None => None,
+            };
+            RolloutItem::ResponseItem(ResponseItemEnvelope { item, metadata })
+        }
+        "session_meta" => RolloutItem::SessionMeta(serde_json::from_str(payload).ok()?),
+        "turn_context" => RolloutItem::TurnContext(serde_json::from_str(payload).ok()?),
+        "token_usage_record" => RolloutItem::TokenUsageRecord(serde_json::from_str(payload).ok()?),
+        "world_state" => RolloutItem::WorldState(serde_json::from_str(payload).ok()?),
+        "security_risk_score" => {
+            RolloutItem::SecurityRiskScore(serde_json::from_str(payload).ok()?)
+        }
+        "retained_context" => RolloutItem::RetainedContext(serde_json::from_str(payload).ok()?),
+        "realtime_item" => RolloutItem::RealtimeItem(serde_json::from_str(payload).ok()?),
+        "compacted" => RolloutItem::Compacted(serde_json::from_str(payload).ok()?),
+        "event_msg" => {
+            if payload.contains("\"rejected_audio_file_ids\"") {
+                return None;
+            }
+            let event: codex_protocol::protocol::EventMsg = serde_json::from_str(payload).ok()?;
+            RolloutItem::EventMsg {
+                event,
+                metadata: None,
+            }
+        }
+        _ => return None,
+    };
+
+    Some(RolloutLine {
+        timestamp: env.timestamp,
+        ordinal: env.ordinal,
+        item,
+    })
 }
 
 /// Parses persisted JSONL rollout record bytes through the canonical JSON decoder.
 pub fn parse_rollout_line_bytes(bytes: &[u8]) -> serde_json::Result<RolloutLine> {
+    if let Some(line) = try_parse_rollout_line_fast(bytes) {
+        return Ok(line);
+    }
     serde_json::from_slice::<Value>(bytes).and_then(decode_rollout_line)
 }
 

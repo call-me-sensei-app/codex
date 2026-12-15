@@ -1152,31 +1152,42 @@ impl RolloutRecorder {
                     continue;
                 }
                 saw_non_empty_line = true;
-                let mut value: Value = match serde_json::from_str(&line) {
-                    Ok(value) => value,
-                    Err(e) => {
-                        warn!("failed to parse line as JSON: {line:?}, error: {e}");
-                        parse_errors = parse_errors.saturating_add(1);
+                let rollout_line = if thread_id.is_some() && !line.contains("\"ghost_snapshot\"") {
+                    match crate::parse_rollout_line(&line) {
+                        Ok(rollout_line) => rollout_line,
+                        Err(e) => {
+                            trace!("failed to parse rollout line: {e}");
+                            parse_errors = parse_errors.saturating_add(1);
+                            continue;
+                        }
+                    }
+                } else {
+                    let mut value: Value = match serde_json::from_str(&line) {
+                        Ok(value) => value,
+                        Err(e) => {
+                            warn!("failed to parse line as JSON: {line:?}, error: {e}");
+                            parse_errors = parse_errors.saturating_add(1);
+                            continue;
+                        }
+                    };
+                    if strip_legacy_ghost_snapshot_rollout_line(&mut value) {
+                        trace!("skipping legacy ghost_snapshot rollout line");
                         continue;
                     }
-                };
-                if strip_legacy_ghost_snapshot_rollout_line(&mut value) {
-                    trace!("skipping legacy ghost_snapshot rollout line");
-                    continue;
-                }
-                if thread_id.is_none() {
-                    // The first SessionMeta belongs to this rollout. Later SessionMeta lines
-                    // can be copied from fork history, so only validate unknown history modes
-                    // before we have parsed the rollout's own SessionMeta.
-                    reject_unknown_thread_history_mode(&value)?;
-                }
+                    if thread_id.is_none() {
+                        // The first SessionMeta belongs to this rollout. Later SessionMeta lines
+                        // can be copied from fork history, so only validate unknown history modes
+                        // before we have parsed the rollout's own SessionMeta.
+                        reject_unknown_thread_history_mode(&value)?;
+                    }
 
-                let rollout_line = match crate::decode_rollout_line(value) {
-                    Ok(rollout_line) => rollout_line,
-                    Err(e) => {
-                        trace!("failed to parse rollout line: {e}");
-                        parse_errors = parse_errors.saturating_add(1);
-                        continue;
+                    match crate::decode_rollout_line(value) {
+                        Ok(rollout_line) => rollout_line,
+                        Err(e) => {
+                            trace!("failed to parse rollout line: {e}");
+                            parse_errors = parse_errors.saturating_add(1);
+                            continue;
+                        }
                     }
                 };
 

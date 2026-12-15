@@ -492,6 +492,9 @@ impl AnalyticsEventsClient {
     }
 
     pub fn track_plugin_measurements(&self, mut input: PluginMeasurementsInput) {
+        if !self.is_enabled() {
+            return;
+        }
         if input.rows.is_empty()
             || input.rows.len() > MAX_PLUGIN_MEASUREMENTS_PER_BATCH
             || !valid_plugin_measurement_identifier(&input.operation)
@@ -543,6 +546,9 @@ impl AnalyticsEventsClient {
         product_client_id: String,
         rpc_transport: AppServerRpcTransport,
     ) {
+        if !self.is_enabled() {
+            return;
+        }
         self.record_fact(AnalyticsFact::Initialize {
             connection_id,
             params,
@@ -560,6 +566,9 @@ impl AnalyticsEventsClient {
 
     /// Logs Guardian turn and tool events that bypass the app-server listener.
     pub fn track_guardian_session_event(&self, thread_id: ThreadId, event: &Event) {
+        if !self.is_enabled() {
+            return;
+        }
         if let Some(notification) = session_event_to_analytics_notification(thread_id, event) {
             self.track_notification(&notification);
         }
@@ -572,6 +581,9 @@ impl AnalyticsEventsClient {
         started_at_ms: i64,
         completed_at_ms: i64,
     ) {
+        if !self.is_enabled() {
+            return;
+        }
         let thread_id = item.sender_thread_id.to_string();
         let completed_item = codex_app_server_protocol::ThreadItemPayload::from(
             TurnItem::CollabAgentToolCall(item.clone()),
@@ -638,6 +650,9 @@ impl AnalyticsEventsClient {
         request_id: RequestId,
         request: &ClientRequest,
     ) {
+        if !self.is_enabled() {
+            return;
+        }
         if let ClientRequest::TurnInterrupt { params, .. } = request {
             if params.turn_id.is_empty() {
                 return;
@@ -909,6 +924,9 @@ impl AnalyticsEventsClient {
         response: &ClientResponsePayload,
         thread_originator: Option<String>,
     ) {
+        if !self.is_enabled() {
+            return;
+        }
         if !matches!(
             response,
             ClientResponsePayload::ThreadStart(_)
@@ -982,6 +1000,9 @@ impl AnalyticsEventsClient {
 
     /// Records analytics-relevant notifications without cloning ignored variants.
     pub fn track_notification(&self, notification: &ServerNotification) {
+        if !self.is_enabled() {
+            return;
+        }
         match notification {
             ServerNotification::ThreadRealtimeStarted(started) => {
                 self.record_fact(AnalyticsFact::RealtimeSessionStarted {

@@ -40,6 +40,31 @@ fn ring_buffer_drops_front_when_full() {
 }
 
 #[test]
+fn ring_buffer_handles_multi_wrap_and_oversized_writes() {
+    let fb = CodexFeedback::with_capacity(/*max_bytes*/ 8);
+    {
+        let mut w = fb.make_writer().make_writer();
+        w.write_all(b"123").unwrap();
+        w.write_all(b"456789").unwrap();
+        w.write_all(b"ab").unwrap();
+        w.flush().unwrap();
+        w.write_all(b"cdef").unwrap();
+    }
+    pretty_assertions::assert_eq!(
+        std::str::from_utf8(&fb.snapshot(/*session_id*/ None).bytes).unwrap(),
+        "89abcdef"
+    );
+    {
+        let mut w = fb.make_writer().make_writer();
+        w.write_all(b"0123456789XYZ").unwrap();
+    }
+    pretty_assertions::assert_eq!(
+        std::str::from_utf8(&fb.snapshot(/*session_id*/ None).bytes).unwrap(),
+        "56789XYZ"
+    );
+}
+
+#[test]
 fn logger_layer_filters_noisy_trace_payloads() {
     let fb = CodexFeedback::new();
     let _guard = tracing_subscriber::registry()
