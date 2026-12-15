@@ -4338,3 +4338,35 @@ fn text_only_items_count_decoded_content() {
 
     assert_eq!(estimated, "Hello, \"world\"!\nこんにちは".len() as i64);
 }
+
+#[test]
+fn normalize_history_skips_cloning_shared_arc_when_already_clean() {
+    let items = vec![
+        ResponseItem::FunctionCall {
+            id: None,
+            call_id: "call-1".to_string(),
+            namespace: None,
+            name: "angelo_scene_query".to_string(),
+            arguments: "{}".to_string(),
+            encrypted_content: None,
+            encrypted_function_args: None,
+            status: None,
+            internal_chat_message_metadata_passthrough: None,
+        },
+        ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some("call-1".to_string()),
+            name: None,
+            namespace: None,
+            output: FunctionCallOutputPayload::from_text("{\"ok\":true}".to_string()),
+            internal_chat_message_metadata_passthrough: None,
+        },
+    ];
+    let mut h = create_history_with_items(items);
+    let shared_before = Arc::clone(&h.items);
+    h.normalize_history(&default_input_modalities());
+    assert!(
+        Arc::ptr_eq(&shared_before, &h.items),
+        "clean shared history must not clone on normalize_history"
+    );
+}

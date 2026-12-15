@@ -150,6 +150,23 @@ impl RealtimeHistoryState {
         items
     }
 
+    /// Fast, lock-free filter for events that can never be observed by realtime history.
+    #[inline]
+    pub(crate) fn may_observe(event: &EventMsg) -> bool {
+        matches!(
+            event,
+            EventMsg::RealtimeConversationStarted(_)
+                | EventMsg::RealtimeConversationRealtime(_)
+                | EventMsg::RealtimeConversationClosed(_)
+                | EventMsg::TurnStarted(_)
+                | EventMsg::TurnComplete(_)
+                | EventMsg::TurnAborted(_)
+                | EventMsg::ItemStarted(_)
+                | EventMsg::ItemCompleted(_)
+                | EventMsg::AgentMessageContentDelta(_)
+        )
+    }
+
     pub(crate) fn should_observe(&self, event: &EventMsg) -> bool {
         matches!(
             event,

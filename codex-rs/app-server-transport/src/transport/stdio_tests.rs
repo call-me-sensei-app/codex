@@ -35,3 +35,42 @@ fn file_read_writes_the_same_json_line_directly() {
         assert_eq!(output.get_ref(), &expected);
     }
 }
+
+#[test]
+fn drain_stdout_queue_coalesces_bursts_and_honors_barriers() {
+    struct CountingWriter {
+        bytes: Vec<u8>,
+        write_calls: usize,
+    }
+    impl Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+            self.write_calls += 1;
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> IoResult<()> {
+            Ok(())
+        }
+    }
+
+    let (tx, rx) = mpsc::channel(16);
+    let (ack_tx, mut ack_rx) = oneshot::channel();
+    let mut ack_tx = Some(ack_tx);
+    for i in 0..8 {
+        let ack = if i == 7 { ack_tx.take() } else { None };
+        tx.try_send((StdoutMessage::Line(format!("{{\"i\":{i}}}\n")), ack))
+            .expect("enqueue item");
+    }
+    drop(tx);
+
+    let mut sink = CountingWriter {
+        bytes: Vec::new(),
+        write_calls: 0,
+    };
+    drain_stdout_queue(rx, &mut sink).expect("drain queue");
+
+    assert!(ack_rx.try_recv().is_ok());
+    assert_eq!(sink.write_calls, 1);
+    let expected: String = (0..8).map(|i| format!("{{\"i\":{i}}}\n")).collect();
+    assert_eq!(String::from_utf8(sink.bytes).expect("utf8"), expected);
+}

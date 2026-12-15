@@ -1943,31 +1943,68 @@ impl RolloutWriterState {
     }
 
     async fn write_pending_items_once(&mut self) -> std::io::Result<()> {
+        if self.pending_items.is_empty() {
+            return Ok(());
+        }
         let Some(writer) = self.writer.as_mut() else {
             return Err(IoError::other("rollout writer is not open"));
         };
 
-        let mut written_count = 0usize;
+        let mut committed_count = 0usize;
+        let mut chunk_buf = Vec::new();
+        let mut line_buf = Vec::new();
         let mut write_result = Ok(());
-        for item in &self.pending_items {
-            match self.ordinal_state.current() {
-                Ok(ordinal) => match writer.write_rollout_item(item, ordinal).await {
-                    Ok(()) => self.ordinal_state.advance(),
+
+        while committed_count < self.pending_items.len() {
+            chunk_buf.clear();
+            let mut chunk_items = 0usize;
+            let mut staged_ordinal = self.ordinal_state;
+            let mut pending_err = None;
+
+            for item in &self.pending_items[committed_count..] {
+                let ordinal = match staged_ordinal.current() {
+                    Ok(ordinal) => ordinal,
                     Err(err) => {
-                        write_result = Err(err);
+                        pending_err = Some(err);
                         break;
                     }
-                },
-                Err(err) => {
-                    write_result = Err(err);
+                };
+                line_buf.clear();
+                if let Err(err) = JsonlWriter::encode_rollout_item(item, ordinal, &mut line_buf) {
+                    pending_err = Some(err);
+                    break;
+                }
+                if chunk_items > 0
+                    && chunk_buf.len().saturating_add(line_buf.len())
+                        > ROLLOUT_WRITE_CHUNK_MAX_BYTES
+                {
+                    break;
+                }
+                chunk_buf.extend_from_slice(&line_buf);
+                staged_ordinal.advance();
+                chunk_items += 1;
+                if chunk_buf.len() >= ROLLOUT_WRITE_CHUNK_MAX_BYTES {
                     break;
                 }
             }
-            written_count += 1;
+
+            if chunk_items > 0 {
+                if let Err(err) = writer.write_chunk(&chunk_buf).await {
+                    write_result = Err(err);
+                    break;
+                }
+                self.ordinal_state = staged_ordinal;
+                committed_count += chunk_items;
+            }
+
+            if let Some(err) = pending_err {
+                write_result = Err(err);
+                break;
+            }
         }
 
-        if written_count > 0 {
-            self.pending_items.drain(..written_count);
+        if committed_count > 0 {
+            self.pending_items.drain(..committed_count);
         }
 
         write_result
@@ -1978,8 +2015,13 @@ async fn rollout_writer(
     state: &mut RolloutWriterState,
     mut rx: mpsc::Receiver<RolloutCmd>,
 ) -> std::io::Result<()> {
-    // Process rollout commands
-    while let Some(cmd) = rx.recv().await {
+    // Process rollout commands, coalescing consecutive queued AddItems bursts
+    // while strictly preserving command order for all barriers and queries.
+    let mut queued_cmd = None;
+    while let Some(cmd) = match queued_cmd.take() {
+        Some(cmd) => Some(cmd),
+        None => rx.recv().await,
+    } {
         match cmd {
             RolloutCmd::ReadUnpersistedSessionMeta { ack } => {
                 let metadata = if state.is_deferred() {
@@ -1991,6 +2033,16 @@ async fn rollout_writer(
             }
             RolloutCmd::AddItems(items) => {
                 state.add_items(items);
+                while state.pending_items.len() < 128 {
+                    match rx.try_recv() {
+                        Ok(RolloutCmd::AddItems(more)) => state.add_items(more),
+                        Ok(other) => {
+                            queued_cmd = Some(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
                 state.flush_if_materialized().await;
             }
             RolloutCmd::Persist { ack } => {
@@ -2104,6 +2156,11 @@ fn ensure_rollout_is_newline_terminated(file: &mut File) -> std::io::Result<()> 
     Ok(())
 }
 
+const ROLLOUT_WRITE_CHUNK_MAX_BYTES: usize = 1024 * 1024;
+const ROLLOUT_TIMESTAMP_FORMAT: &[FormatItem] = format_description!(
+    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+);
+
 struct JsonlWriter {
     file: tokio::fs::File,
 }
@@ -2118,29 +2175,50 @@ struct RolloutLineRef<'a> {
 }
 
 impl JsonlWriter {
-    async fn write_rollout_item(
-        &mut self,
+    fn encode_rollout_item(
         rollout_item: &RolloutItem,
         ordinal: Option<u64>,
+        out: &mut Vec<u8>,
     ) -> std::io::Result<()> {
-        let timestamp_format: &[FormatItem] = format_description!(
-            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-        );
         let timestamp = OffsetDateTime::now_utc()
-            .format(timestamp_format)
+            .format(ROLLOUT_TIMESTAMP_FORMAT)
             .map_err(|e| IoError::other(format!("failed to format timestamp: {e}")))?;
-
         let line = RolloutLineRef {
             timestamp,
             ordinal,
             item: rollout_item,
         };
-        self.write_line(&line).await
+        serde_json::to_writer(&mut *out, &line)?;
+        out.push(b'\n');
+        Ok(())
     }
-    async fn write_line(&mut self, item: &impl serde::Serialize) -> std::io::Result<()> {
-        let mut json = serde_json::to_string(item)?;
-        json.push('\n');
-        self.file.write_all(json.as_bytes()).await?;
+
+    async fn write_chunk(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let pre_len = self.file.metadata().await?.len();
+        if let Err(err) = self.file.write_all(bytes).await {
+            let _ = self.file.set_len(pre_len).await;
+            return Err(err);
+        }
+        // `tokio::fs::File::write_all` dispatches the blocking write asynchronously;
+        // flush here so OS write errors surface before ordinals advance and items drain.
+        if let Err(err) = self.file.flush().await {
+            let _ = self.file.set_len(pre_len).await;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn write_rollout_item(
+        &mut self,
+        rollout_item: &RolloutItem,
+        ordinal: Option<u64>,
+    ) -> std::io::Result<()> {
+        let mut buf = Vec::new();
+        Self::encode_rollout_item(rollout_item, ordinal, &mut buf)?;
+        self.write_chunk(&buf).await?;
         self.file.flush().await?;
         Ok(())
     }

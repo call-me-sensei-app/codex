@@ -61,6 +61,7 @@ use codex_api::ReasoningContext;
 use codex_api::RequestTelemetry;
 use codex_api::ResponseCreateWsRequest;
 use codex_api::ResponsesApiRequest;
+use codex_api::ResponsesApiTools;
 use codex_api::ResponsesClient as ApiResponsesClient;
 use codex_api::ResponsesOptions as ApiResponsesOptions;
 use codex_api::ResponsesWebsocketClient as ApiWebSocketResponsesClient;
@@ -76,6 +77,7 @@ use codex_api::auth_header_telemetry;
 use codex_api::build_session_headers;
 use codex_api::create_text_param_for_request;
 use codex_api::response_create_client_metadata;
+use codex_http_client::EncodedJsonBody;
 use codex_http_client::HttpClientFactory;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
@@ -105,6 +107,8 @@ use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::W3cTraceContext;
 use codex_rollout_trace::InferenceTraceAttempt;
 use codex_rollout_trace::InferenceTraceContext;
+use codex_tools::AdditionalProperties;
+use codex_tools::JsonSchema;
 use codex_tools::ToolSpec;
 use codex_tools::create_tools_json_for_responses_lite;
 use codex_tools::create_tools_raw_json_for_responses_api;
@@ -210,6 +214,133 @@ fn session_telemetry_for_request(
 ///
 /// This is intentionally kept minimal so `ModelClient` does not need to hold a full `Config`. Most
 /// configuration is per turn and is passed explicitly to streaming/unary methods.
+#[derive(Default)]
+struct CachedPromptPrefix {
+    responses_api_tools: Option<(Arc<[ToolSpec]>, ResponsesApiTools)>,
+    responses_lite_tools: Option<(Arc<[ToolSpec]>, Arc<[serde_json::Value]>, ResponseItemId)>,
+    base_instructions_id: Option<(String, ResponseItemId)>,
+}
+
+fn json_value_exact_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (a, b) {
+        (serde_json::Value::Object(a_map), serde_json::Value::Object(b_map)) => {
+            a_map.len() == b_map.len()
+                && a_map
+                    .iter()
+                    .zip(b_map.iter())
+                    .all(|((ak, av), (bk, bv))| ak == bk && json_value_exact_eq(av, bv))
+        }
+        (serde_json::Value::Array(a_arr), serde_json::Value::Array(b_arr)) => {
+            a_arr.len() == b_arr.len()
+                && a_arr
+                    .iter()
+                    .zip(b_arr.iter())
+                    .all(|(av, bv)| json_value_exact_eq(av, bv))
+        }
+        _ => a == b,
+    }
+}
+
+fn json_schema_enum_order_eq(a: &JsonSchema, b: &JsonSchema) -> bool {
+    if let (Some(a_enums), Some(b_enums)) = (&a.enum_values, &b.enum_values)
+        && (a_enums.len() != b_enums.len()
+            || !a_enums
+                .iter()
+                .zip(b_enums.iter())
+                .all(|(av, bv)| json_value_exact_eq(av, bv)))
+    {
+        return false;
+    }
+    if let (Some(ai), Some(bi)) = (&a.items, &b.items)
+        && !json_schema_enum_order_eq(ai, bi)
+    {
+        return false;
+    }
+    if let (Some(ap), Some(bp)) = (&a.properties, &b.properties)
+        && !ap
+            .values()
+            .zip(bp.values())
+            .all(|(av, bv)| json_schema_enum_order_eq(av, bv))
+    {
+        return false;
+    }
+    if let (
+        Some(AdditionalProperties::Schema(as_)),
+        Some(AdditionalProperties::Schema(bs_)),
+    ) = (&a.additional_properties, &b.additional_properties)
+        && !json_schema_enum_order_eq(as_, bs_)
+    {
+        return false;
+    }
+    for (a_slice, b_slice) in [
+        (&a.any_of, &b.any_of),
+        (&a.one_of, &b.one_of),
+        (&a.all_of, &b.all_of),
+    ] {
+        if let (Some(as_), Some(bs_)) = (a_slice, b_slice)
+            && !as_
+                .iter()
+                .zip(bs_.iter())
+                .all(|(av, bv)| json_schema_enum_order_eq(av, bv))
+        {
+            return false;
+        }
+    }
+    for (a_map, b_map) in [(&a.defs, &b.defs), (&a.definitions, &b.definitions)] {
+        if let (Some(am), Some(bm)) = (a_map, b_map)
+            && !am
+                .values()
+                .zip(bm.values())
+                .all(|(av, bv)| json_schema_enum_order_eq(av, bv))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn tool_spec_exact_eq(a: &ToolSpec, b: &ToolSpec) -> bool {
+    if a != b {
+        return false;
+    }
+    match (a, b) {
+        (ToolSpec::Function(af), ToolSpec::Function(bf)) => {
+            json_schema_enum_order_eq(&af.parameters, &bf.parameters)
+                && match (&af.output_schema, &bf.output_schema) {
+                    (Some(ao), Some(bo)) => ao.exact_wire_eq(bo),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        (ToolSpec::Namespace(an), ToolSpec::Namespace(bn)) => {
+            an.tools.iter().zip(bn.tools.iter()).all(|(at, bt)| match (at, bt) {
+                (
+                    codex_tools::ResponsesApiNamespaceTool::Function(af),
+                    codex_tools::ResponsesApiNamespaceTool::Function(bf),
+                ) => {
+                    json_schema_enum_order_eq(&af.parameters, &bf.parameters)
+                        && match (&af.output_schema, &bf.output_schema) {
+                            (Some(ao), Some(bo)) => ao.exact_wire_eq(bo),
+                            (None, None) => true,
+                            _ => false,
+                        }
+                }
+                _ => true,
+            })
+        }
+        (
+            ToolSpec::ToolSearch { parameters: ap, .. },
+            ToolSpec::ToolSearch { parameters: bp, .. },
+        ) => json_schema_enum_order_eq(ap, bp),
+        _ => true,
+    }
+}
+
+fn tool_specs_exact_eq(a: &Arc<[ToolSpec]>, b: &Arc<[ToolSpec]>) -> bool {
+    Arc::ptr_eq(a, b)
+        || (a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| tool_spec_exact_eq(x, y)))
+}
+
 struct ModelClientState {
     thread_id: ThreadId,
     context_ids: ThreadContextIds,
@@ -233,6 +364,8 @@ struct ModelClientState {
     cached_websocket_session: StdMutex<WebsocketSession>,
     /// Last full tool list used for sampling, retained across turns and connection resets.
     last_inference_tools: StdMutex<Option<Arc<[ToolSpec]>>>,
+    /// Cached serialized tool payloads and base-instruction IDs across steps.
+    cached_prompt_prefix: StdMutex<CachedPromptPrefix>,
 }
 
 impl std::fmt::Debug for ModelClientState {
@@ -714,6 +847,7 @@ impl ModelClient {
                 agent_identity_session_fallback: AgentIdentitySessionFallback::default(),
                 cached_websocket_session: StdMutex::new(WebsocketSession::default()),
                 last_inference_tools: StdMutex::new(None),
+                cached_prompt_prefix: StdMutex::new(CachedPromptPrefix::default()),
             }),
             agent_identity_policy,
             prompt_cache_key_policy: PromptCacheKey::default(),
@@ -1309,26 +1443,97 @@ impl ModelClient {
                     .iter()
                     .any(|item| matches!(item, ResponseItem::AdditionalTools { .. }));
             if !prompt.tools.is_empty() || needs_activation {
-                let tools = create_tools_json_for_responses_lite(prompt.tools.iter())?;
+                let (tools_arc, id) = {
+                    let cached = self
+                        .state
+                        .cached_prompt_prefix
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .responses_lite_tools
+                        .as_ref()
+                        .filter(|(cached_tools, _, _)| {
+                            tool_specs_exact_eq(cached_tools, &prompt.tools)
+                        })
+                        .map(|(_, tools_arc, id)| (Arc::clone(tools_arc), id.clone()));
+                    if let Some(hit) = cached {
+                        hit
+                    } else {
+                        let tools = create_tools_json_for_responses_lite(prompt.tools.iter())?;
+                        let id = request_ids.id_by_content("at", &serde_json::to_vec(&tools)?);
+                        let tools_arc: Arc<[serde_json::Value]> = Arc::from(tools);
+                        self.state
+                            .cached_prompt_prefix
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .responses_lite_tools =
+                            Some((Arc::clone(&prompt.tools), Arc::clone(&tools_arc), id.clone()));
+                        (tools_arc, id)
+                    }
+                };
                 prefix.push(ResponseItem::AdditionalTools {
-                    id: Some(request_ids.id_by_content("at", &serde_json::to_vec(&tools)?)),
+                    id: Some(id),
                     role: "developer".to_string(),
-                    tools: Arc::from(tools),
+                    tools: tools_arc,
                 });
             }
             replay_tool
                 .map(|declaration| guardian_replay_tools(declaration, input.iter()))
                 .transpose()?
         } else {
-            Some(create_tools_raw_json_for_responses_api(&prompt.tools)?.into())
+            let cached = self
+                .state
+                .cached_prompt_prefix
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .responses_api_tools
+                .as_ref()
+                .filter(|(cached_tools, _)| tool_specs_exact_eq(cached_tools, &prompt.tools))
+                .map(|(_, raw)| raw.clone());
+            let raw = match cached {
+                Some(hit) => hit,
+                None => {
+                    let raw: ResponsesApiTools =
+                        create_tools_raw_json_for_responses_api(&prompt.tools)?.into();
+                    self.state
+                        .cached_prompt_prefix
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .responses_api_tools = Some((Arc::clone(&prompt.tools), raw.clone()));
+                    raw
+                }
+            };
+            Some(raw)
         };
         if !prompt.base_instructions.text.is_empty() {
             let mut instructions = ContextualUserFragment::into(BaseInstructionsFragment(
                 prompt.base_instructions.text.clone(),
             ));
-            instructions.set_id(Some(
-                request_ids.id_by_content("msg", prompt.base_instructions.text.as_bytes()),
-            ));
+            let base_id = {
+                let cached = self
+                    .state
+                    .cached_prompt_prefix
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .base_instructions_id
+                    .as_ref()
+                    .filter(|(text, _)| text == &prompt.base_instructions.text)
+                    .map(|(_, id)| id.clone());
+                match cached {
+                    Some(id) => id,
+                    None => {
+                        let id = request_ids
+                            .id_by_content("msg", prompt.base_instructions.text.as_bytes());
+                        self.state
+                            .cached_prompt_prefix
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .base_instructions_id =
+                            Some((prompt.base_instructions.text.clone(), id.clone()));
+                        id
+                    }
+                }
+            };
+            instructions.set_id(Some(base_id));
             prefix.push(instructions);
         }
         input.splice(0..0, prefix);
@@ -2308,12 +2513,17 @@ impl ResponsesHttpExecutor<'_> {
             );
             let inference_trace_attempt = inference_trace.start_attempt();
             inference_trace_attempt.add_request_headers(&mut options.extra_headers);
-            if let Some(input) = tool_metadata::bounded_input(&request, &request.input) {
-                if let Some(recorder) = &self.client.executed_tool_calls {
-                    recorder.invalidate_wire_inventory_loss(&request.input, &input);
-                }
-                request.input = input;
-            }
+            let preencoded_http_json =
+                match tool_metadata::bounded_input_with_json(&request, &request.input) {
+                    tool_metadata::BoundedInputOutcome::Unchanged { preencoded } => preencoded,
+                    tool_metadata::BoundedInputOutcome::Bounded(input) => {
+                        if let Some(recorder) = &self.client.executed_tool_calls {
+                            recorder.invalidate_wire_inventory_loss(&request.input, &input);
+                        }
+                        request.input = input;
+                        None
+                    }
+                };
             // Validate each Core dispatch, including after auth recovery. HTTP retries
             // and redirects are part of the same in-flight request.
             if let Some(prediction) = &self.client.prediction_source {
@@ -2332,22 +2542,41 @@ impl ResponsesHttpExecutor<'_> {
             );
             let stream_result = match self.client.state.provider.info().wire_api {
                 WireApi::Responses => {
-                    ApiResponsesClient::new(
+                    let api_client = ApiResponsesClient::new(
                         transport,
                         with_default_stream_exclusions(client_setup.api_provider),
                         client_setup.api_auth,
                     )
-                    .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
-                    .stream_request_with_observer(request, options, |wire| {
-                        inference_trace_attempt.record_started(
-                            wire.clone(),
-                            self.client
-                                .prepared_prompt_for_trace(&inference_trace_attempt, prompt),
-                            history_ids,
-                            || Ok(None),
-                        );
-                    })
-                    .await
+                    .with_telemetry(Some(request_telemetry), Some(sse_telemetry));
+                    if let Some(preencoded) = preencoded_http_json {
+                        api_client
+                            .stream_preencoded_request_with_observer(
+                                EncodedJsonBody::from_vec(preencoded),
+                                options,
+                                |wire| {
+                                    inference_trace_attempt.record_started(
+                                        wire.clone(),
+                                        self.client
+                                            .prepared_prompt_for_trace(&inference_trace_attempt, prompt),
+                                        history_ids,
+                                        || Ok(None),
+                                    );
+                                },
+                            )
+                            .await
+                    } else {
+                        api_client
+                            .stream_request_with_observer(request, options, |wire| {
+                                inference_trace_attempt.record_started(
+                                    wire.clone(),
+                                    self.client
+                                        .prepared_prompt_for_trace(&inference_trace_attempt, prompt),
+                                    history_ids,
+                                    || Ok(None),
+                                );
+                            })
+                            .await
+                    }
                 }
                 // Angelo fork: the same request, sent through Google's native Gemini API. The trace
                 // records the Gemini JSON actually sent, as it records the Responses JSON above.
@@ -2728,7 +2957,13 @@ impl ModelClientSession {
             let mut ws_request = ResponsesWsRequest::ResponseCreate(ws_payload);
             stamp_ws_stream_request_start_ms(&mut ws_request);
             let ResponsesWsRequest::ResponseCreate(payload) = &ws_request;
-            let bounded_input = tool_metadata::bounded_input(&ws_request, payload.input);
+            let (bounded_input, preencoded_ws_json) =
+                match tool_metadata::bounded_input_with_json(&ws_request, payload.input) {
+                    tool_metadata::BoundedInputOutcome::Unchanged { preencoded } => {
+                        (None, preencoded.and_then(|bytes| String::from_utf8(bytes).ok()))
+                    }
+                    tool_metadata::BoundedInputOutcome::Bounded(bounded) => (Some(bounded), None),
+                };
             if let Some(input) = bounded_input.as_deref() {
                 if let Some(recorder) = &self.client.executed_tool_calls {
                     recorder.invalidate_wire_inventory_loss(payload.input, input);
@@ -2777,8 +3012,9 @@ impl ModelClientSession {
                 payload.input,
             );
             let stream_result = websocket_connection
-                .stream_request_with_observer(
+                .stream_request_with_serialized_observer(
                     ws_request,
+                    preencoded_ws_json,
                     self.websocket_session.connection_reused(),
                     Some(Arc::clone(&self.turn_state)),
                     |wire| {

@@ -88,6 +88,39 @@ impl<T: HttpTransport> ResponsesClient<T> {
         options: ResponsesOptions,
         on_encoded: impl FnOnce(&bytes::Bytes),
     ) -> Result<ResponseStream, ApiError> {
+        let body = EncodedJsonBody::encode(&request)
+            .map_err(|e| ApiError::Stream(format!("failed to encode responses request: {e}")))?;
+        self.stream_encoded_request_with_observer(body, options, on_encoded)
+            .await
+    }
+
+    /// Streams a pre-encoded Responses request body without serializing it a second time.
+    #[instrument(
+        name = "responses.stream_request",
+        level = "info",
+        skip_all,
+        fields(
+            transport = "responses_http",
+            http.method = "POST",
+            api.path = "/responses"
+        )
+    )]
+    pub async fn stream_preencoded_request_with_observer(
+        &self,
+        body: EncodedJsonBody,
+        options: ResponsesOptions,
+        on_encoded: impl FnOnce(&bytes::Bytes),
+    ) -> Result<ResponseStream, ApiError> {
+        self.stream_encoded_request_with_observer(body, options, on_encoded)
+            .await
+    }
+
+    async fn stream_encoded_request_with_observer(
+        &self,
+        body: EncodedJsonBody,
+        options: ResponsesOptions,
+        on_encoded: impl FnOnce(&bytes::Bytes),
+    ) -> Result<ResponseStream, ApiError> {
         let ResponsesOptions {
             session_id,
             thread_id,
@@ -97,8 +130,6 @@ impl<T: HttpTransport> ResponsesClient<T> {
             tool_results,
             turn_state,
         } = options;
-        let body = EncodedJsonBody::encode(&request)
-            .map_err(|e| ApiError::Stream(format!("failed to encode responses request: {e}")))?;
 
         on_encoded(body.shared_bytes());
         let mut headers = extra_headers;

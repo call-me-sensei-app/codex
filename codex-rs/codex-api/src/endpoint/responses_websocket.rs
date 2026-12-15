@@ -535,6 +535,43 @@ impl ResponsesWebsocketConnection {
         turn_state: Option<Arc<OnceLock<String>>>,
         on_encoded: impl FnOnce(&bytes::Bytes),
     ) -> Result<ResponseStream, ApiError> {
+        self.stream_request_inner(request, None, connection_reused, turn_state, on_encoded)
+            .await
+    }
+
+    /// Streams a WebSocket request reusing a pre-serialized JSON string when available.
+    #[instrument(
+        name = "responses_websocket.stream_request",
+        level = "info",
+        skip_all,
+        fields(transport = "responses_websocket", api.path = "/responses")
+    )]
+    pub async fn stream_request_with_serialized_observer(
+        &self,
+        request: ResponsesWsRequest<'_>,
+        preencoded: Option<String>,
+        connection_reused: bool,
+        turn_state: Option<Arc<OnceLock<String>>>,
+        on_encoded: impl FnOnce(&bytes::Bytes),
+    ) -> Result<ResponseStream, ApiError> {
+        self.stream_request_inner(
+            request,
+            preencoded,
+            connection_reused,
+            turn_state,
+            on_encoded,
+        )
+        .await
+    }
+
+    async fn stream_request_inner(
+        &self,
+        request: ResponsesWsRequest<'_>,
+        preencoded: Option<String>,
+        connection_reused: bool,
+        turn_state: Option<Arc<OnceLock<String>>>,
+        on_encoded: impl FnOnce(&bytes::Bytes),
+    ) -> Result<ResponseStream, ApiError> {
         let (tx_event, rx_event) =
             mpsc::channel::<std::result::Result<ResponseEvent, ApiError>>(1600);
         let (tx_interrupt, rx_interrupt) = oneshot::channel();
@@ -568,7 +605,11 @@ impl ResponsesWebsocketConnection {
             warmup: ws_request.generate == Some(false),
             connection_reused,
         };
-        let request_text = Utf8Bytes::from(serialize_websocket_request(&request)?);
+        let serialized = match preencoded {
+            Some(serialized) => serialized,
+            None => serialize_websocket_request(&request)?,
+        };
+        let request_text = Utf8Bytes::from(serialized);
         on_encoded(request_text.as_ref());
         let enriched = with_tool_results(request_text.as_str(), &ws_request.tool_results);
         let private = enriched.is_some();

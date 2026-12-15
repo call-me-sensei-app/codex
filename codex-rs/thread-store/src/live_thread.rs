@@ -4,11 +4,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::realtime::RealtimeItem;
+use codex_rollout::RolloutEventMetadata;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutPersistenceTelemetry;
+use codex_rollout::is_event_msg_never_persisted;
+use codex_rollout::is_rollout_item_never_persisted;
 use codex_rollout::measure_and_filter_rollout_items;
 use codex_rollout::persisted_rollout_item;
 use codex_rollout::persisted_rollout_items;
@@ -223,7 +227,7 @@ impl LiveThread {
             None => guard.acquire(Self::create(thread_store, params)).await?,
         };
         live_thread
-            .persist_appended_items(inherited_model_context)
+            .persist_appended_items(inherited_model_context.to_vec())
             .await?;
         Ok(live_thread)
     }
@@ -271,12 +275,39 @@ impl LiveThread {
         ))
     }
 
+    /// Zero-allocation fast path for single `EventMsg` appends: events that are non-durable in
+    /// every history mode exit before cloning, allocating a batch `Vec`, or acquiring store locks.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub async fn append_event_msg(
+        &self,
+        event: &EventMsg,
+        metadata: Option<RolloutEventMetadata>,
+    ) -> ThreadStoreResult<()> {
+        if !self.persistence_telemetry.is_enabled() && is_event_msg_never_persisted(event) {
+            return Ok(());
+        }
+        let raw_items = vec![RolloutItem::EventMsg {
+            event: event.clone(),
+            metadata,
+        }];
+        self.append_owned_items(raw_items).await
+    }
+
     #[tracing::instrument(level = "trace", skip_all, fields(item_count = raw_items.len()))]
     pub async fn append_items(&self, raw_items: &[RolloutItem]) -> ThreadStoreResult<()> {
+        if raw_items.is_empty()
+            || (!self.persistence_telemetry.is_enabled()
+                && raw_items.iter().all(is_rollout_item_never_persisted))
+        {
+            return Ok(());
+        }
+        self.append_owned_items(raw_items.to_vec()).await
+    }
+
+    async fn append_owned_items(&self, raw_items: Vec<RolloutItem>) -> ThreadStoreResult<()> {
         let items = self
             .persist_appended_items(raw_items)
-            .await?
-            .unwrap_or_else(|| persisted_rollout_items(raw_items, self.history_mode));
+            .await?;
         if items.is_empty() {
             return Ok(());
         }
@@ -291,30 +322,39 @@ impl LiveThread {
         self.observe_appended_metadata(&items).await
     }
 
-    /// Returns the filtered items if sampling already needed to collect them.
+    /// Persists `raw_items` to the underlying store and returns the filtered items for metadata sync.
     async fn persist_appended_items(
         &self,
-        raw_items: &[RolloutItem],
-    ) -> ThreadStoreResult<Option<Vec<RolloutItem>>> {
+        raw_items: Vec<RolloutItem>,
+    ) -> ThreadStoreResult<Vec<RolloutItem>> {
         // Empty appends are intentionally ignored rather than represented as zero-sized batches.
         if raw_items.is_empty() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let measured = self
             .persistence_telemetry
             .is_enabled()
-            .then(|| measure_and_filter_rollout_items(raw_items, self.history_mode));
+            .then(|| measure_and_filter_rollout_items(&raw_items, self.history_mode));
+        let filtered = if measured.is_none() {
+            Some(persisted_rollout_items(&raw_items, self.history_mode))
+        } else {
+            None
+        };
+        let raw_for_telemetry = measured.as_ref().map(|_| raw_items.clone());
         self.thread_store
             .append_items(AppendThreadItemsParams {
                 thread_id: self.thread_id,
-                items: raw_items.to_vec(),
+                items: raw_items,
             })
             .await?;
-        Ok(measured.map(|(items, measurement)| {
-            self.persistence_telemetry
-                .record_batch(raw_items, &measurement);
-            items
-        }))
+        if let Some((items, measurement)) = measured {
+            if let Some(raw_slice) = raw_for_telemetry.as_deref() {
+                self.persistence_telemetry
+                    .record_batch(raw_slice, &measurement);
+            }
+            return Ok(items);
+        }
+        Ok(filtered.unwrap_or_default())
     }
 
     async fn should_defer_rollout_metadata(&self) -> bool {

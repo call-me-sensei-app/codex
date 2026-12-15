@@ -1424,21 +1424,33 @@ impl ContextManager {
     /// 2. every output has a corresponding call entry or names an external tool event
     /// 3. unsupported image and audio content is stripped from messages and tool outputs
     pub(crate) fn normalize_history(&mut self, input_modalities: &[InputModality]) {
-        let items = Arc::make_mut(&mut self.items);
+        let plan = normalize::plan_normalization(&self.items, input_modalities);
+        if plan.needs_mutation() {
+            let items = Arc::make_mut(&mut self.items);
 
-        // all function/tool calls must have a corresponding output
-        normalize::ensure_call_outputs_present(items, self.restored_through_sequence);
+            if plan.needs_missing_outputs {
+                // all function/tool calls must have a corresponding output
+                normalize::ensure_call_outputs_present(items, self.restored_through_sequence);
+            }
 
-        // Paired outputs must have a corresponding call; named external outputs stand alone.
-        normalize::remove_orphan_outputs(items);
+            if plan.needs_orphan_removal {
+                // Paired outputs must have a corresponding call; named external outputs stand alone.
+                normalize::remove_orphan_outputs(items);
+            }
 
-        // strip images when model does not support them
-        normalize::strip_images_when_unsupported(input_modalities, items);
+            if plan.needs_strip_images {
+                // strip images when model does not support them
+                normalize::strip_images_when_unsupported(input_modalities, items);
+            }
 
-        // strip audio when model does not support it
-        normalize::strip_audio_when_unsupported(input_modalities, items);
+            if plan.needs_strip_audio {
+                // strip audio when model does not support it
+                normalize::strip_audio_when_unsupported(input_modalities, items);
+            }
+        }
 
-        self.last_model_output_item_count = items
+        self.last_model_output_item_count = self
+            .items
             .iter()
             .rposition(|envelope| is_model_generated_item(&envelope.item))
             .map(|index| index + 1);

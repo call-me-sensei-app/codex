@@ -3204,11 +3204,13 @@ impl Session {
         // This lock must not acquire SessionState or ActiveTurn: event producers can
         // already hold those locks. Host presentation policies are synchronous.
         let mut realtime_history = match &self.realtime_history {
-            Some(history) => {
+            Some(history)
+                if crate::realtime_history::RealtimeHistoryState::may_observe(&event.msg) =>
+            {
                 let history = history.lock().await;
                 history.should_observe(&event.msg).then_some(history)
             }
-            None => None,
+            _ => None,
         };
         self.services.mcp_runtime.observe_event(&event.msg);
         let (before_event, after_event) = match realtime_history.as_mut() {
@@ -3228,11 +3230,7 @@ impl Session {
         }
         // Persist the event into rollout storage; the store applies its persistence policy.
         if persist {
-            let rollout_items = vec![RolloutItem::EventMsg {
-                event: event.msg.clone(),
-                metadata,
-            }];
-            self.persist_rollout_items(&rollout_items).await;
+            self.persist_rollout_event_msg(&event.msg, metadata).await;
         }
         self.services
             .rollout_thread_trace
@@ -5832,6 +5830,30 @@ impl Session {
             .chain(items.into_iter().map(WorldStateUpdate::item))
             .collect();
         (updates, snapshot)
+    }
+
+    pub(crate) async fn persist_rollout_event_msg(
+        &self,
+        event: &EventMsg,
+        metadata: Option<RolloutEventMetadata>,
+    ) -> bool {
+        if let Some(live_thread) = self.live_thread()
+            && let Err(e) = live_thread.append_event_msg(event, metadata).await
+        {
+            error!("failed to record rollout event: {e:#}");
+            if self.services.local_agent_runtime.suspension_root().is_some() {
+                self.services.local_agent_runtime.record_shutdown_failure(
+                    crate::thread_manager::AgentTreeShutdownFailure::operation_failed(
+                        "tree_suspension",
+                        "append_history",
+                        Some(self.thread_id),
+                        crate::thread_manager::thread_store_error_kind(&e),
+                    ),
+                );
+            }
+            return false;
+        }
+        true
     }
 
     pub(crate) async fn persist_rollout_items(&self, items: &[RolloutItem]) -> bool {

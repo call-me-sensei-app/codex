@@ -341,3 +341,15 @@ fn inventory_only_message_budget_counts_the_complete_encoded_envelope() {
         assert_eq!(request.input, original_input);
     }
 }
+
+#[test]
+fn single_pass_budget_preserves_exact_wire_bytes_when_within_limit() {
+    let req = request();
+    let expected = serde_json::to_vec(&req).unwrap();
+    match bounded_input_with_json(&req, &req.input) {
+        BoundedInputOutcome::Unchanged {
+            preencoded: Some(bytes),
+        } => assert_eq!(bytes, expected),
+        _ => panic!("expected preencoded bytes when within limit, got unexpected outcome"),
+    }
+}
