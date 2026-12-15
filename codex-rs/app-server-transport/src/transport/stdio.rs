@@ -20,6 +20,7 @@ use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::JSONRPCRequest;
 use serde::Deserialize;
 use std::io::BufRead;
+use std::io::BufReader;
 use std::io::BufWriter;
 use std::io::ErrorKind;
 use std::io::Result as IoResult;
@@ -32,8 +33,11 @@ use tracing::debug;
 use tracing::error;
 use tracing::info;
 
-// Batch the small chunks emitted by the streaming base64 encoder.
+// Batch small streamed JSON-RPC lines and streaming base64 file-read chunks.
 const FILE_RESPONSE_BUFFER_SIZE: usize = 64 * 1024;
+const STDIN_READ_BUFFER_SIZE: usize = 64 * 1024;
+const STDIN_CHANNEL_CAPACITY: usize = 16;
+const STDOUT_BATCH_LIMIT: usize = 64;
 
 enum StdoutMessage {
     Line(String),
@@ -61,17 +65,69 @@ impl StdoutMessage {
         Some(Self::Line(line))
     }
 
-    fn write_to(self, output: &mut BufWriter<impl Write>) -> IoResult<()> {
+    fn write_buffered(self, output: &mut BufWriter<impl Write>) -> IoResult<()> {
         match self {
-            // The previous frame was flushed. Forward a complete line without copying it.
-            Self::Line(line) => output.get_mut().write_all(line.as_bytes()),
+            Self::Line(line) => output.write_all(line.as_bytes()),
             Self::FileRead(response) => {
                 serde_json::to_writer(&mut *output, &response)?;
-                output.write_all(b"\n")?;
-                output.flush()
+                output.write_all(b"\n")
             }
         }
     }
+
+    #[cfg(test)]
+    fn write_to(self, output: &mut BufWriter<impl Write>) -> IoResult<()> {
+        self.write_buffered(output)?;
+        output.flush()
+    }
+}
+
+fn drain_stdout_queue(
+    mut stdout_rx: mpsc::Receiver<(StdoutMessage, Option<oneshot::Sender<()>>)>,
+    writer: impl Write,
+) -> IoResult<()> {
+    let mut stdout = BufWriter::with_capacity(FILE_RESPONSE_BUFFER_SIZE, writer);
+    while let Some((first_message, first_ack)) = stdout_rx.blocking_recv() {
+        if let Err(err) = first_message.write_buffered(&mut stdout) {
+            // Discard any buffered tail so dropping the writer cannot retry it.
+            let _ = stdout.into_parts();
+            return Err(err);
+        }
+        if let Some(ack) = first_ack {
+            if let Err(err) = stdout.flush() {
+                let _ = stdout.into_parts();
+                return Err(err);
+            }
+            let _ = ack.send(());
+            continue;
+        }
+        let mut batch_count = 1usize;
+        let mut barrier_ack = None;
+        while batch_count < STDOUT_BATCH_LIMIT {
+            match stdout_rx.try_recv() {
+                Ok((message, ack)) => {
+                    if let Err(err) = message.write_buffered(&mut stdout) {
+                        let _ = stdout.into_parts();
+                        return Err(err);
+                    }
+                    batch_count += 1;
+                    if ack.is_some() {
+                        barrier_ack = ack;
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if let Err(err) = stdout.flush() {
+            let _ = stdout.into_parts();
+            return Err(err);
+        }
+        if let Some(ack) = barrier_ack {
+            let _ = ack.send(());
+        }
+    }
+    Ok(())
 }
 
 pub async fn start_stdio_connection(
@@ -115,11 +171,12 @@ pub async fn start_stdio_connection(
     // Tokio's stdin uses an uncancellable blocking task, which keeps its runtime
     // alive while the client leaves stdin open. This process-owned thread may
     // remain blocked until process exit, but is not joined by the runtime.
-    let (stdin_tx, mut stdin_rx) = mpsc::channel(/*buffer*/ 1);
+    let (stdin_tx, mut stdin_rx) = mpsc::channel(STDIN_CHANNEL_CAPACITY);
     std::thread::Builder::new()
         .name("app-server-stdin".to_string())
         .spawn(move || {
-            for line in std::io::stdin().lock().lines() {
+            let reader = BufReader::with_capacity(STDIN_READ_BUFFER_SIZE, std::io::stdin().lock());
+            for line in reader.lines() {
                 if stdin_tx.blocking_send(line).is_err() {
                     break;
                 }
@@ -128,22 +185,16 @@ pub async fn start_stdio_connection(
 
     // Keep stdout's blocking writes off Tokio's pool too. The forwarding future
     // owns writer_rx so cancelling it also releases producers stuck on a full queue.
-    let (stdout_tx, mut stdout_rx) =
-        mpsc::channel::<(StdoutMessage, oneshot::Sender<()>)>(/*buffer*/ 1);
+    let (stdout_tx, stdout_rx) =
+        mpsc::channel::<(StdoutMessage, Option<oneshot::Sender<()>>)>(CHANNEL_CAPACITY);
+    let (stdout_drained_tx, stdout_drained_rx) = oneshot::channel::<()>();
     std::thread::Builder::new()
         .name("app-server-stdout".to_string())
         .spawn(move || {
-            let mut stdout =
-                BufWriter::with_capacity(FILE_RESPONSE_BUFFER_SIZE, std::io::stdout().lock());
-            while let Some((message, written_tx)) = stdout_rx.blocking_recv() {
-                if let Err(err) = message.write_to(&mut stdout) {
-                    // Discard any buffered tail so dropping the writer cannot retry it.
-                    let _ = stdout.into_parts();
-                    error!("Failed to write to stdout: {err}");
-                    break;
-                }
-                let _ = written_tx.send(());
+            if let Err(err) = drain_stdout_queue(stdout_rx, std::io::stdout().lock()) {
+                error!("Failed to write to stdout: {err}");
             }
+            let _ = stdout_drained_tx.send(());
         })?;
 
     let transport_event_tx_for_reader = transport_event_tx.clone();
@@ -194,14 +245,16 @@ pub async fn start_stdio_connection(
             let Some(message) = StdoutMessage::new(queued_message.message) else {
                 continue;
             };
-            let (written_tx, written_rx) = oneshot::channel();
-            if stdout_tx.send((message, written_tx)).await.is_err() || written_rx.await.is_err() {
+            if stdout_tx
+                .send((message, queued_message.write_complete_tx))
+                .await
+                .is_err()
+            {
                 break;
             }
-            if let Some(write_complete_tx) = queued_message.write_complete_tx {
-                let _ = write_complete_tx.send(());
-            }
         }
+        drop(stdout_tx);
+        let _ = stdout_drained_rx.await;
         info!("stdout writer exited (channel closed)");
     };
 

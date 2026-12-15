@@ -90,6 +90,216 @@ impl PairIndex<'_> {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NormalizationPlan {
+    pub(crate) needs_missing_outputs: bool,
+    pub(crate) needs_orphan_removal: bool,
+    pub(crate) needs_strip_images: bool,
+    pub(crate) needs_strip_audio: bool,
+}
+
+impl NormalizationPlan {
+    #[inline]
+    pub(crate) fn needs_mutation(self) -> bool {
+        self.needs_missing_outputs
+            || self.needs_orphan_removal
+            || self.needs_strip_images
+            || self.needs_strip_audio
+    }
+}
+
+/// Inspects history items read-only so clean histories skip `Arc::make_mut` cloning.
+pub(crate) fn plan_normalization(
+    items: &[ResponseItemEnvelope],
+    input_modalities: &[InputModality],
+) -> NormalizationPlan {
+    let check_images = !input_modalities.contains(&InputModality::Image);
+    let check_audio = !input_modalities.contains(&InputModality::Audio);
+
+    let mut has_call_or_output = false;
+    let mut needs_strip_images = false;
+    let mut needs_strip_audio = false;
+
+    for envelope in items {
+        match &envelope.item {
+            ResponseItem::FunctionCall { .. }
+            | ResponseItem::LocalShellCall {
+                call_id: Some(_), ..
+            }
+            | ResponseItem::ToolSearchCall {
+                call_id: Some(_), ..
+            }
+            | ResponseItem::CustomToolCall { .. }
+            | ResponseItem::ToolSearchOutput {
+                call_id: Some(_), ..
+            } => {
+                has_call_or_output = true;
+            }
+            ResponseItem::FunctionCallOutput {
+                call_id, output, ..
+            } => {
+                if call_id.is_some() {
+                    has_call_or_output = true;
+                }
+                if ((check_images && !needs_strip_images) || (check_audio && !needs_strip_audio))
+                    && let Some(content_items) = output.content_items()
+                {
+                    for item in content_items {
+                        if check_images
+                            && matches!(item, FunctionCallOutputContentItem::InputImage { .. })
+                        {
+                            needs_strip_images = true;
+                        }
+                        if check_audio
+                            && matches!(item, FunctionCallOutputContentItem::InputAudio { .. })
+                        {
+                            needs_strip_audio = true;
+                        }
+                    }
+                }
+            }
+            ResponseItem::CustomToolCallOutput { output, .. } => {
+                has_call_or_output = true;
+                if ((check_images && !needs_strip_images) || (check_audio && !needs_strip_audio))
+                    && let Some(content_items) = output.content_items()
+                {
+                    for item in content_items {
+                        if check_images
+                            && matches!(item, FunctionCallOutputContentItem::InputImage { .. })
+                        {
+                            needs_strip_images = true;
+                        }
+                        if check_audio
+                            && matches!(item, FunctionCallOutputContentItem::InputAudio { .. })
+                        {
+                            needs_strip_audio = true;
+                        }
+                    }
+                }
+            }
+            ResponseItem::Message { content, .. } => {
+                if (check_images && !needs_strip_images) || (check_audio && !needs_strip_audio) {
+                    for item in content {
+                        if check_images && matches!(item, ContentItem::InputImage { .. }) {
+                            needs_strip_images = true;
+                        }
+                        if check_audio && matches!(item, ContentItem::InputAudio { .. }) {
+                            needs_strip_audio = true;
+                        }
+                    }
+                }
+            }
+            ResponseItem::ImageGenerationCall { result, .. } => {
+                if check_images && !result.is_empty() {
+                    needs_strip_images = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut needs_missing_outputs = false;
+    let mut needs_orphan_removal = false;
+
+    if has_call_or_output {
+        let mut function_call_ids = HashSet::new();
+        let mut tool_search_call_ids = HashSet::new();
+        let mut custom_tool_call_ids = HashSet::new();
+        let mut function_output_ids = HashSet::new();
+        let mut tool_search_output_ids = HashSet::new();
+        let mut custom_tool_output_ids = HashSet::new();
+
+        for envelope in items {
+            match &envelope.item {
+                ResponseItem::FunctionCall { call_id, .. }
+                | ResponseItem::LocalShellCall {
+                    call_id: Some(call_id),
+                    ..
+                } => {
+                    function_call_ids.insert(call_id.as_str());
+                }
+                ResponseItem::ToolSearchCall {
+                    call_id: Some(call_id),
+                    ..
+                } => {
+                    tool_search_call_ids.insert(call_id.as_str());
+                }
+                ResponseItem::CustomToolCall { call_id, .. } => {
+                    custom_tool_call_ids.insert(call_id.as_str());
+                }
+                ResponseItem::FunctionCallOutput {
+                    call_id: Some(call_id),
+                    ..
+                } => {
+                    function_output_ids.insert(call_id.as_str());
+                }
+                ResponseItem::ToolSearchOutput {
+                    call_id: Some(call_id),
+                    ..
+                } => {
+                    tool_search_output_ids.insert(call_id.as_str());
+                }
+                ResponseItem::CustomToolCallOutput { call_id, .. } => {
+                    custom_tool_output_ids.insert(call_id.as_str());
+                }
+                _ => {}
+            }
+        }
+
+        for envelope in items {
+            match &envelope.item {
+                ResponseItem::FunctionCall { call_id, .. }
+                | ResponseItem::LocalShellCall {
+                    call_id: Some(call_id),
+                    ..
+                } if !function_output_ids.contains(call_id.as_str()) => {
+                    needs_missing_outputs = true;
+                }
+                ResponseItem::ToolSearchCall {
+                    call_id: Some(call_id),
+                    ..
+                } if !tool_search_output_ids.contains(call_id.as_str()) => {
+                    needs_missing_outputs = true;
+                }
+                ResponseItem::CustomToolCall { call_id, .. }
+                    if !custom_tool_output_ids.contains(call_id.as_str()) =>
+                {
+                    needs_missing_outputs = true;
+                }
+                ResponseItem::FunctionCallOutput {
+                    call_id: Some(call_id),
+                    ..
+                } if !function_call_ids.contains(call_id.as_str()) => {
+                    needs_orphan_removal = true;
+                }
+                ResponseItem::CustomToolCallOutput { call_id, .. }
+                    if !custom_tool_call_ids.contains(call_id.as_str()) =>
+                {
+                    needs_orphan_removal = true;
+                }
+                ResponseItem::ToolSearchOutput {
+                    call_id: Some(call_id),
+                    execution,
+                    ..
+                } if execution != "server" && !tool_search_call_ids.contains(call_id.as_str()) => {
+                    needs_orphan_removal = true;
+                }
+                _ => {}
+            }
+            if needs_missing_outputs && needs_orphan_removal {
+                break;
+            }
+        }
+    }
+
+    NormalizationPlan {
+        needs_missing_outputs,
+        needs_orphan_removal,
+        needs_strip_images,
+        needs_strip_audio,
+    }
+}
+
 pub(crate) fn ensure_call_outputs_present(
     items: &mut Vec<ResponseItemEnvelope>,
     restored_through_sequence: u64,

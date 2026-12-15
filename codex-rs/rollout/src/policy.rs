@@ -27,6 +27,155 @@ pub(super) const PERSISTED_COMMAND_OUTPUT_MAX_BYTES: usize = 64 * 1024;
 const PERSISTED_COMMAND_OUTPUT_TRUNCATION_MARKER: &str =
     "\n... command output truncated for persistence ...\n";
 
+/// Zero-allocation predicate matching [`persisted_rollout_item`].
+#[inline]
+pub fn should_persist_rollout_item(item: &RolloutItem, history_mode: ThreadHistoryMode) -> bool {
+    match item {
+        RolloutItem::ResponseItem(response_item) => {
+            should_persist_response_item(&response_item.item)
+        }
+        RolloutItem::InterAgentCommunication(_)
+        | RolloutItem::InterAgentCommunicationMetadata { .. } => true,
+        RolloutItem::EventMsg { event: ev, .. } => should_persist_event_msg(ev, history_mode),
+        RolloutItem::RealtimeItem(_) => matches!(history_mode, ThreadHistoryMode::Paginated),
+        RolloutItem::Compacted(_)
+        | RolloutItem::TurnContext(_)
+        | RolloutItem::TokenUsageRecord(_)
+        | RolloutItem::WorldState(_)
+        | RolloutItem::RetainedContext(_)
+        | RolloutItem::SecurityRiskScore(_)
+        | RolloutItem::DynamicToolsUpdated { .. }
+        | RolloutItem::SessionMeta(_) => true,
+    }
+}
+
+/// True when `item` is non-durable in every `ThreadHistoryMode` (both `Legacy` and `Paginated`).
+#[inline]
+pub fn is_rollout_item_never_persisted(item: &RolloutItem) -> bool {
+    !should_persist_rollout_item(item, ThreadHistoryMode::Legacy)
+        && !should_persist_rollout_item(item, ThreadHistoryMode::Paginated)
+}
+
+/// Zero-allocation predicate matching [`persisted_event_msg`].
+#[inline]
+pub fn should_persist_event_msg(ev: &EventMsg, history_mode: ThreadHistoryMode) -> bool {
+    match ev {
+        EventMsg::RawResponseCompleted(event) => event.guardian.is_some(),
+        EventMsg::ItemCompleted(event) => match history_mode {
+            ThreadHistoryMode::Legacy => {
+                matches!(
+                    event.item,
+                    TurnItem::FunctionCallOutput(_)
+                        | TurnItem::Plan(_)
+                        | TurnItem::Extension(ExtensionItem::Sleep(_))
+                ) || matches!(
+                    &event.item,
+                    TurnItem::SubAgentActivity(item)
+                        if item.kind == SubAgentActivityKind::Completed
+                )
+            }
+            ThreadHistoryMode::Paginated => true,
+        },
+        EventMsg::TokenCount(_)
+        | EventMsg::ThreadGoalUpdated(_)
+        | EventMsg::ThreadRolledBack(_)
+        | EventMsg::TurnAborted(_)
+        | EventMsg::TurnStarted(_)
+        | EventMsg::TurnComplete(_)
+        | EventMsg::ThreadSettingsApplied(_)
+        | EventMsg::ModelInputImages(_) => true,
+        EventMsg::UserMessage(_)
+        | EventMsg::AgentMessage(_)
+        | EventMsg::AgentReasoning(_)
+        | EventMsg::AgentReasoningRawContent(_)
+        | EventMsg::EnteredReviewMode(_)
+        | EventMsg::ExitedReviewMode(_)
+        | EventMsg::PatchApplyEnd(_)
+        | EventMsg::ContextCompacted(_)
+        | EventMsg::McpToolCallEnd(_)
+        | EventMsg::WebSearchEnd(_)
+        | EventMsg::ImageGenerationEnd(_) => matches!(history_mode, ThreadHistoryMode::Legacy),
+        EventMsg::SubAgentActivity(event) => {
+            matches!(history_mode, ThreadHistoryMode::Legacy)
+                && event.kind != SubAgentActivityKind::Completed
+        }
+        EventMsg::Error(_)
+        | EventMsg::ThreadQueueChanged(_)
+        | EventMsg::GuardianAssessment(_)
+        | EventMsg::ExecCommandEnd(_)
+        | EventMsg::ViewImageToolCall(_)
+        | EventMsg::CollabAgentSpawnEnd(_)
+        | EventMsg::CollabAgentInteractionEnd(_)
+        | EventMsg::CollabWaitingEnd(_)
+        | EventMsg::CollabCloseEnd(_)
+        | EventMsg::CollabResumeEnd(_)
+        | EventMsg::DynamicToolCallRequest(_)
+        | EventMsg::DynamicToolCallResponse(_)
+        | EventMsg::Warning(_)
+        | EventMsg::AuthRecoveryStarted(_)
+        | EventMsg::AuthRecoveryCompleted(_)
+        | EventMsg::GuardianWarning(_)
+        | EventMsg::RealtimeConversationStarted(_)
+        | EventMsg::RealtimeConversationSdp(_)
+        | EventMsg::RealtimeConversationRealtime(_)
+        | EventMsg::RealtimeConversationClosed(_)
+        | EventMsg::SafetyBuffering(_)
+        | EventMsg::ModelReroute(_)
+        | EventMsg::ModelVerification(_)
+        | EventMsg::TurnModerationMetadata(_)
+        | EventMsg::AgentReasoningSectionBreak(_)
+        | EventMsg::PrivateSessionEvent(_)
+        | EventMsg::RawResponseItem(_)
+        | EventMsg::SessionConfigured(_)
+        | EventMsg::EnvironmentConnected(_)
+        | EventMsg::EnvironmentDisconnected(_)
+        | EventMsg::McpToolCallBegin(_)
+        | EventMsg::ExecCommandBegin(_)
+        | EventMsg::TerminalInteraction(_)
+        | EventMsg::ExecCommandOutputDelta(_)
+        | EventMsg::ExecApprovalRequest(_)
+        | EventMsg::RequestPermissions(_)
+        | EventMsg::RequestUserInput(_)
+        | EventMsg::ElicitationRequest(_)
+        | EventMsg::ElicitationAbandoned(_)
+        | EventMsg::NetworkApprovalResolved { .. }
+        | EventMsg::PermissionReplyError { .. }
+        | EventMsg::ApplyPatchApprovalRequest(_)
+        | EventMsg::StreamError(_)
+        | EventMsg::PatchApplyBegin(_)
+        | EventMsg::PatchApplyUpdated(_)
+        | EventMsg::TurnDiff(_)
+        | EventMsg::RealtimeConversationListVoicesResponse(_)
+        | EventMsg::McpStartupUpdate(_)
+        | EventMsg::McpStartupComplete(_)
+        | EventMsg::WebSearchBegin(_)
+        | EventMsg::PlanUpdate(_)
+        | EventMsg::ShutdownComplete
+        | EventMsg::DeprecationNotice(_)
+        | EventMsg::ItemStarted(_)
+        | EventMsg::ModelRequestStarted(_)
+        | EventMsg::HookStarted(_)
+        | EventMsg::HookCompleted(_)
+        | EventMsg::AgentMessageContentDelta(_)
+        | EventMsg::PlanDelta(_)
+        | EventMsg::ReasoningContentDelta(_)
+        | EventMsg::ReasoningRawContentDelta(_)
+        | EventMsg::ImageGenerationBegin(_)
+        | EventMsg::CollabAgentSpawnBegin(_)
+        | EventMsg::CollabAgentInteractionBegin(_)
+        | EventMsg::CollabWaitingBegin(_)
+        | EventMsg::CollabCloseBegin(_)
+        | EventMsg::CollabResumeBegin(_) => false,
+    }
+}
+
+/// True when `ev` is non-durable in every `ThreadHistoryMode` (both `Legacy` and `Paginated`).
+#[inline]
+pub fn is_event_msg_never_persisted(ev: &EventMsg) -> bool {
+    !should_persist_event_msg(ev, ThreadHistoryMode::Legacy)
+        && !should_persist_event_msg(ev, ThreadHistoryMode::Paginated)
+}
+
 /// Returns the authoritative durable representation of a rollout item.
 pub fn persisted_rollout_item(
     item: &RolloutItem,

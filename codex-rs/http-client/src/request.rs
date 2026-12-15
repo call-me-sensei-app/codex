@@ -48,6 +48,17 @@ impl EncodedJsonBody {
         })
     }
 
+    /// Wraps already-serialized JSON bytes without re-encoding.
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes: Bytes::from(bytes),
+            trace_bytes: None,
+            prepared: false,
+            private: false,
+            omit_from_logs: false,
+        }
+    }
+
     /// Returns the encoded bytes currently stored by this body.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
@@ -279,8 +290,7 @@ impl Request {
             let (compressed, content_encoding) = match self.compression {
                 RequestCompression::None => unreachable!("guarded by compression != None"),
                 RequestCompression::Zstd => (
-                    zstd::stream::encode_all(std::io::Cursor::new(body.as_bytes()), 3)
-                        .map_err(|err| err.to_string())?,
+                    compress_zstd_level_3(body.as_bytes()).map_err(|err| err.to_string())?,
                     HeaderValue::from_static("zstd"),
                 ),
             };
@@ -313,6 +323,23 @@ impl Request {
             body: Some(bytes),
         })
     }
+}
+
+fn compress_zstd_level_3(input: &[u8]) -> std::io::Result<Vec<u8>> {
+    std::thread_local! {
+        static ZSTD_COMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Compressor<'static>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    ZSTD_COMPRESSOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(zstd::bulk::Compressor::new(3)?);
+        }
+        match slot.as_mut() {
+            Some(compressor) => compressor.compress(input),
+            None => zstd::bulk::compress(input, 3),
+        }
+    })
 }
 
 #[cfg(test)]

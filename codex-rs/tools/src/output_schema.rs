@@ -35,6 +35,48 @@ impl ToolOutputSchema {
         }
     }
 
+    /// Wire-order-sensitive equality (exact JSON object key order under `preserve_order`).
+    pub fn exact_wire_eq(&self, other: &Self) -> bool {
+        fn value_exact_eq(a: &Value, b: &Value) -> bool {
+            match (a, b) {
+                (Value::Object(am), Value::Object(bm)) => map_exact_eq(am, bm),
+                (Value::Array(aa), Value::Array(ba)) => {
+                    aa.len() == ba.len()
+                        && aa.iter().zip(ba.iter()).all(|(av, bv)| value_exact_eq(av, bv))
+                }
+                _ => a == b,
+            }
+        }
+        fn map_exact_eq(am: &Map<String, Value>, bm: &Map<String, Value>) -> bool {
+            am.len() == bm.len()
+                && am
+                    .iter()
+                    .zip(bm.iter())
+                    .all(|((ak, av), (bk, bv))| ak == bk && value_exact_eq(av, bv))
+        }
+        match (&self.0, &other.0) {
+            (OutputSchemaStorage::Json(left), OutputSchemaStorage::Json(right)) => {
+                Arc::ptr_eq(left, right) || value_exact_eq(left, right)
+            }
+            (
+                OutputSchemaStorage::McpCallToolResult(left),
+                OutputSchemaStorage::McpCallToolResult(right),
+            ) => match (left, right) {
+                (Some(left), Some(right)) => {
+                    Arc::ptr_eq(left, right) || map_exact_eq(left, right)
+                }
+                (None, None) => true,
+                (Some(schema), None) | (None, Some(schema)) => schema.is_empty(),
+            },
+            (OutputSchemaStorage::Json(left), OutputSchemaStorage::McpCallToolResult(_)) => {
+                value_exact_eq(left, &other.to_value())
+            }
+            (OutputSchemaStorage::McpCallToolResult(_), OutputSchemaStorage::Json(right)) => {
+                value_exact_eq(&self.to_value(), right)
+            }
+        }
+    }
+
     /// Consume the schema, reusing uniquely owned JSON and cloning shared storage.
     pub fn into_value(self) -> Value {
         match self.0 {

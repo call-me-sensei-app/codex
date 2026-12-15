@@ -2159,31 +2159,102 @@ impl RolloutWriterState {
             None
         };
 
-        let Some(writer) = self.writer.as_mut() else {
-            return Err(IoError::other("rollout writer is not open"));
-        };
-        // Pop only after a successful append. On error the queue is the exact retry suffix.
-        while let Some(item) = self.pending_items.front_mut() {
-            let ordinal = self.ordinal_state.current()?;
-            // Commit the blobs before exposing their references. If an append never succeeds,
-            // deleting the thread also releases the ownership created by that attempt.
-            if let Some(owner) = image_owner
-                && let Err(error) = crate::images::externalize_with_db(
-                    &self.codex_home,
-                    &self.sqlite,
-                    &self.image_db,
-                    owner,
-                    std::slice::from_mut(item),
-                )
-                .await
-            {
-                warn!("failed to store rollout images; preserving inline images: {error}");
-            }
-            writer.write_rollout_item(item, ordinal).await?;
-            self.ordinal_state.advance();
-            self.pending_items.pop_front();
+        self.write_pending_items_once(image_owner).await?;
+        if let Some(writer) = self.writer.as_mut() {
+            writer.file.flush().await?;
         }
-        writer.file.flush().await
+        Ok(())
+    }
+
+    async fn write_pending_items_once(
+        &mut self,
+        image_owner: Option<crate::RolloutImageOwner>,
+    ) -> std::io::Result<()> {
+        if self.pending_items.is_empty() {
+            return Ok(());
+        }
+        if self.writer.is_none() {
+            return Err(IoError::other("rollout writer is not open"));
+        }
+
+        let mut committed_count = 0usize;
+        let mut chunk_buf = Vec::new();
+        let mut line_buf = Vec::new();
+        let mut write_result = Ok(());
+
+        while committed_count < self.pending_items.len() {
+            chunk_buf.clear();
+            let mut chunk_items = 0usize;
+            let mut staged_ordinal = self.ordinal_state;
+            let mut pending_err = None;
+
+            let total_pending = self.pending_items.len();
+            for idx in committed_count..total_pending {
+                let ordinal = match staged_ordinal.current() {
+                    Ok(ordinal) => ordinal,
+                    Err(err) => {
+                        pending_err = Some(err);
+                        break;
+                    }
+                };
+                let item = &mut self.pending_items[idx];
+                // Commit the blobs before exposing their references. If an append never succeeds,
+                // deleting the thread also releases the ownership created by that attempt.
+                if let Some(owner) = image_owner
+                    && let Err(error) = crate::images::externalize_with_db(
+                        &self.codex_home,
+                        &self.sqlite,
+                        &self.image_db,
+                        owner,
+                        std::slice::from_mut(item),
+                    )
+                    .await
+                {
+                    warn!("failed to store rollout images; preserving inline images: {error}");
+                }
+                line_buf.clear();
+                if let Err(err) = JsonlWriter::encode_rollout_item(item, ordinal, &mut line_buf) {
+                    pending_err = Some(err);
+                    break;
+                }
+                if chunk_items > 0
+                    && chunk_buf.len().saturating_add(line_buf.len())
+                        > ROLLOUT_WRITE_CHUNK_MAX_BYTES
+                {
+                    break;
+                }
+                chunk_buf.extend_from_slice(&line_buf);
+                staged_ordinal.advance();
+                chunk_items += 1;
+                if chunk_buf.len() >= ROLLOUT_WRITE_CHUNK_MAX_BYTES {
+                    break;
+                }
+            }
+
+            if chunk_items > 0 {
+                let Some(writer) = self.writer.as_mut() else {
+                    write_result = Err(IoError::other("rollout writer is not open"));
+                    break;
+                };
+                if let Err(err) = writer.write_chunk(&chunk_buf).await {
+                    write_result = Err(err);
+                    break;
+                }
+                self.ordinal_state = staged_ordinal;
+                committed_count += chunk_items;
+            }
+
+            if let Some(err) = pending_err {
+                write_result = Err(err);
+                break;
+            }
+        }
+
+        if committed_count > 0 {
+            self.pending_items.drain(..committed_count);
+        }
+
+        write_result
     }
 }
 
@@ -2191,8 +2262,13 @@ async fn rollout_writer(
     state: &mut RolloutWriterState,
     mut rx: mpsc::Receiver<RolloutCmd>,
 ) -> std::io::Result<()> {
-    // Process rollout commands
-    while let Some(cmd) = rx.recv().await {
+    // Process rollout commands, coalescing consecutive queued AddItems bursts
+    // while strictly preserving command order for all barriers and queries.
+    let mut queued_cmd = None;
+    while let Some(cmd) = match queued_cmd.take() {
+        Some(cmd) => Some(cmd),
+        None => rx.recv().await,
+    } {
         match cmd {
             RolloutCmd::ReadUnpersistedSessionMeta { ack } => {
                 let metadata = if state.is_deferred() {
@@ -2204,6 +2280,16 @@ async fn rollout_writer(
             }
             RolloutCmd::AddItems(items) => {
                 state.add_items(items);
+                while state.pending_items.len() < 128 {
+                    match rx.try_recv() {
+                        Ok(RolloutCmd::AddItems(more)) => state.add_items(more),
+                        Ok(other) => {
+                            queued_cmd = Some(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
                 state.flush_if_materialized().await;
             }
             RolloutCmd::Persist { ack } => {
@@ -2327,6 +2413,11 @@ fn ensure_rollout_is_newline_terminated(file: &mut File) -> std::io::Result<()> 
     Ok(())
 }
 
+const ROLLOUT_WRITE_CHUNK_MAX_BYTES: usize = 1024 * 1024;
+const ROLLOUT_TIMESTAMP_FORMAT: &[FormatItem] = format_description!(
+    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+);
+
 struct JsonlWriter {
     file: tokio::fs::File,
 }
@@ -2341,34 +2432,60 @@ struct RolloutLineRef<'a> {
 }
 
 impl JsonlWriter {
+    fn encode_rollout_item(
+        rollout_item: &mut RolloutItem,
+        ordinal: Option<u64>,
+        out: &mut Vec<u8>,
+    ) -> std::io::Result<()> {
+        let timestamp = OffsetDateTime::now_utc()
+            .format(ROLLOUT_TIMESTAMP_FORMAT)
+            .map_err(|e| IoError::other(format!("failed to format timestamp: {e}")))?;
+
+        if crate::rollout_image_references(std::slice::from_mut(rollout_item)).is_empty() {
+            let line = RolloutLineRef {
+                timestamp,
+                ordinal,
+                item: rollout_item,
+            };
+            serde_json::to_writer(&mut *out, &line)?;
+        } else {
+            let encoded = crate::images::envelope::encode(crate::RolloutLine {
+                timestamp,
+                ordinal,
+                item: rollout_item.clone(),
+            })?;
+            out.extend_from_slice(encoded.as_bytes());
+        }
+        out.push(b'\n');
+        Ok(())
+    }
+
+    async fn write_chunk(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let pre_len = self.file.metadata().await?.len();
+        if let Err(err) = self.file.write_all(bytes).await {
+            let _ = self.file.set_len(pre_len).await;
+            return Err(err);
+        }
+        // `tokio::fs::File::write_all` dispatches the blocking write asynchronously;
+        // flush here so OS write errors surface before ordinals advance and items drain.
+        if let Err(err) = self.file.flush().await {
+            let _ = self.file.set_len(pre_len).await;
+            return Err(err);
+        }
+        Ok(())
+    }
+
     async fn write_rollout_item(
         &mut self,
         rollout_item: &mut RolloutItem,
         ordinal: Option<u64>,
     ) -> std::io::Result<()> {
-        let timestamp_format: &[FormatItem] = format_description!(
-            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-        );
-        let timestamp = OffsetDateTime::now_utc()
-            .format(timestamp_format)
-            .map_err(|e| IoError::other(format!("failed to format timestamp: {e}")))?;
-
-        let mut json =
-            if crate::rollout_image_references(std::slice::from_mut(rollout_item)).is_empty() {
-                serde_json::to_string(&RolloutLineRef {
-                    timestamp,
-                    ordinal,
-                    item: rollout_item,
-                })?
-            } else {
-                crate::images::envelope::encode(crate::RolloutLine {
-                    timestamp,
-                    ordinal,
-                    item: rollout_item.clone(),
-                })?
-            };
-        json.push('\n');
-        self.file.write_all(json.as_bytes()).await?;
+        let mut buf = Vec::new();
+        Self::encode_rollout_item(rollout_item, ordinal, &mut buf)?;
+        self.write_chunk(&buf).await?;
         self.file.flush().await?;
         Ok(())
     }
