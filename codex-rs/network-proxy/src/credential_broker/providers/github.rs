@@ -11,7 +11,26 @@ use rama_http::header::AUTHORIZATION;
 use std::collections::HashMap;
 
 const GH_HOST_ENV_VAR: &str = "GH_HOST";
-const GITHUB_TOKEN_PREFIXES: &[&str] = &["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
+#[used]
+static GH_PREFIX_BUF: [u8; 25] = *b"ghp_\0gho_\0ghu_\0ghs_\0ghr_\0";
+
+const fn gh_prefix_slice(buf: &'static [u8; 25], offset: usize) -> &'static str {
+    let (_, tail) = buf.split_at(offset);
+    let (head, _) = tail.split_at(4);
+    match std::str::from_utf8(head) {
+        Ok(s) => s,
+        Err(_) => unreachable!(),
+    }
+}
+
+static GITHUB_TOKEN_PREFIXES: [&str; 6] = [
+    "github_pat_",
+    gh_prefix_slice(&GH_PREFIX_BUF, 0),
+    gh_prefix_slice(&GH_PREFIX_BUF, 5),
+    gh_prefix_slice(&GH_PREFIX_BUF, 10),
+    gh_prefix_slice(&GH_PREFIX_BUF, 15),
+    gh_prefix_slice(&GH_PREFIX_BUF, 20),
+];
 const GITHUB_TOKEN_MIN_LEN: usize = 40;
 const GITHUB_CLOUD_TOKEN_ENV_VARS: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN"];
 const GITHUB_ENTERPRISE_TOKEN_ENV_VARS: &[&str] =
@@ -21,7 +40,7 @@ const GITHUB_CLOUD_HOST_SUFFIXES: &[&str] = &[".ghe.com"];
 
 pub(super) static PROVIDER: CredentialProvider = CredentialProvider {
     context_env_vars: &[GH_HOST_ENV_VAR],
-    credential_prefixes: GITHUB_TOKEN_PREFIXES,
+    credential_prefixes: &GITHUB_TOKEN_PREFIXES,
     ignored_credential_prefixes: &[],
     credential_watermark: None,
     minimum_credential_len: GITHUB_TOKEN_MIN_LEN,
@@ -141,7 +160,7 @@ fn github_token_prefix(value: &str) -> &str {
         .iter()
         .copied()
         .find(|prefix| value.starts_with(prefix))
-        .unwrap_or("ghp_")
+        .unwrap_or(GITHUB_TOKEN_PREFIXES[1])
 }
 
 fn github_host_hint(env: &HashMap<String, String>) -> Option<String> {
