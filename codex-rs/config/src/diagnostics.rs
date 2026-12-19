@@ -139,16 +139,18 @@ enum DiagnosticSchema {
 }
 
 impl DiagnosticSchema {
-    fn deserialize_error<'de, D: serde::Deserializer<'de>>(
+    fn deserialize_value_error(
         self,
-        deserializer: D,
-    ) -> Option<serde_path_to_error::Error<D::Error>> {
+        value: toml::Value,
+    ) -> Option<serde_path_to_error::Error<toml::de::Error>> {
         match self {
-            Self::Config => serde_path_to_error::deserialize::<_, ConfigToml>(deserializer).err(),
+            Self::Config => {
+                validate_toml_value::<ConfigToml>(value, /*ignored_paths*/ None).err()
+            }
             Self::ShellEnvironmentFilters => serde_path_to_error::deserialize::<
                 _,
                 ShellEnvironmentPolicyFilterConfigToml,
-            >(deserializer)
+            >(value)
             .err(),
         }
     }
@@ -169,28 +171,18 @@ fn config_error_from_typed_toml_for_source(
     contents: &str,
     layer: Option<&ConfigLayerSource>,
 ) -> Option<ConfigError> {
-    let deserializer = match toml::de::Deserializer::parse(contents) {
-        Ok(deserializer) => deserializer,
+    let raw: toml::Value = match toml::from_str(contents) {
+        Ok(value) => value,
         Err(err) => return Some(config_error_from_toml_for_source(source, contents, err)),
     };
 
-    let mut err = schema.deserialize_error(deserializer)?;
-    // Diagnose the same effective fields against the text we just read from disk.
-    if let Some(layer) = layer
-        && let Ok(raw) = toml::from_str(contents)
-        && let std::borrow::Cow::Owned(effective) = layer.effective_values(&raw)
-    {
-        err = match schema {
-            DiagnosticSchema::Config => {
-                validate_toml_value::<ConfigToml>(effective, /*ignored_paths*/ None).err()
-            }
-            DiagnosticSchema::ShellEnvironmentFilters => serde_path_to_error::deserialize::<
-                _,
-                ShellEnvironmentPolicyFilterConfigToml,
-            >(effective)
-            .err(),
-        }?;
-    }
+    // Diagnose the effective fields against the text we just read from disk without
+    // monomorphizing a second serde_path_to_error<toml::de::Deserializer> copy of ConfigToml.
+    let effective = match layer {
+        Some(layer) => layer.effective_values(&raw).into_owned(),
+        None => raw,
+    };
+    let err = schema.deserialize_value_error(effective)?;
     let path_hint = err.path().clone();
     let toml_err: toml::de::Error = err.into_inner();
     let range = span_for_config_path(contents, &path_hint)

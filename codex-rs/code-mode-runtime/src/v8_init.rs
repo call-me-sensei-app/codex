@@ -51,7 +51,7 @@ fn initialize_v8_with_mode(jit_mode: V8JitMode) -> Result<V8Initialization, Stri
         V8JitMode::Enabled => {}
         V8JitMode::Disabled => v8::V8::set_flags_from_string("--jitless"),
     }
-    let platform = v8::new_default_platform(0, false).make_shared();
+    let platform = v8::new_default_platform(2, false).make_shared();
     v8::V8::initialize_platform(platform.clone());
     v8::V8::initialize();
     Ok(V8Initialization {
