@@ -438,9 +438,12 @@ impl CodeModeHost for GrpcCodeModeHost {
         let trace = trace_context_from_request(&request);
         let request = request.into_inner();
         let open_session_span = tracing::info_span!("code_mode_host.grpc.open_session");
+        #[cfg(feature = "otel")]
         if let Some(trace) = trace.as_ref() {
             codex_otel::set_parent_from_w3c_trace_context(&open_session_span, trace);
         }
+        #[cfg(not(feature = "otel"))]
+        let _ = trace;
         Box::pin(
             self.open_session_request(request)
                 .instrument(open_session_span),
@@ -508,11 +511,17 @@ impl CodeModeHost for GrpcCodeModeHost {
             execution.id = %request.execution_id,
             call_id = %request.tool_call_id,
         );
+        #[cfg(feature = "otel")]
         if let Some(trace) = trace.as_ref() {
             codex_otel::set_parent_from_w3c_trace_context(&execute_span, trace);
         }
+        #[cfg(not(feature = "otel"))]
+        let _ = trace;
+        #[cfg(feature = "otel")]
         let callback_traceparent =
             codex_otel::span_w3c_trace_context(&execute_span).and_then(|trace| trace.traceparent);
+        #[cfg(not(feature = "otel"))]
+        let callback_traceparent: Option<String> = None;
         Box::pin(
             self.execute_request(request, callback_traceparent)
                 .instrument(execute_span),

@@ -296,6 +296,17 @@ fn build_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder.enable_all();
     builder.thread_stack_size(THREAD_STACK_SIZE_BYTES);
+    let workers = std::env::var("CODEX_TOKIO_WORKER_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 4))
+                .unwrap_or(2)
+        });
+    builder.worker_threads(workers);
+    builder.max_blocking_threads(8);
     Ok(builder.build()?)
 }
 

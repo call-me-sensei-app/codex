@@ -1,13 +1,18 @@
+#[cfg(feature = "otel")]
 use std::time::Duration;
 
 use clap::Parser;
+#[cfg(feature = "otel")]
 use codex_otel::BlockingHttpService;
+#[cfg(feature = "otel")]
 use codex_otel::OtelProvider;
+#[cfg(feature = "otel")]
 use codex_otel_trace_websocket::TraceWebSocket;
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+#[cfg(feature = "otel")]
 const OTEL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
 
 #[derive(Debug, Parser)]
@@ -39,53 +44,71 @@ struct Cli {
 
 #[tokio::main(flavor = "current_thread")]
 async fn run(cli: Cli) -> anyhow::Result<()> {
-    let mut trace_transport = if let Some(trace_listen) = cli.otel_trace_listen.as_deref() {
-        Some(TraceWebSocket::start(trace_listen).await?)
-    } else {
-        None
-    };
-    let trace_exporter_endpoint = trace_transport
-        .as_ref()
-        .map(TraceWebSocket::exporter_endpoint)
-        .or(cli.otel_trace_exporter.as_deref());
-    let otel = trace_exporter_endpoint
-        .map(build_trace_provider)
-        .transpose()?;
-    let otel_layer = otel.as_ref().and_then(OtelProvider::tracing_layer);
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(std::io::stderr)
-                .with_ansi(false)
-                .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
-        )
-        .with(otel_layer)
-        .init();
-    if let Some(trace_transport) = trace_transport.as_ref() {
-        let listen_addr = trace_transport.listen_addr();
-        tracing::info!("codex-code-mode-host OTEL trace websocket listening on ws://{listen_addr}");
-    }
-    tracing::info_span!(
-        "code_mode_host.startup",
-        otel.name = "code_mode_host.startup"
-    )
-    .in_scope(|| {});
-
-    let main_transport = codex_code_mode_host::run_main(&cli.listen);
-    let result = match trace_transport.as_mut() {
-        Some(trace_transport) => tokio::select! {
-            result = main_transport => result,
-            result = trace_transport.wait_for_failure() => result,
-        },
-        None => main_transport.await,
-    };
-    if let Some(otel) = otel
-        && let Err(error) = otel.shutdown_with_timeout(OTEL_SHUTDOWN_TIMEOUT).await
+    #[cfg(feature = "otel")]
     {
-        tracing::warn!(%error, "failed to finish code-mode host telemetry shutdown");
+        let mut trace_transport = if let Some(trace_listen) = cli.otel_trace_listen.as_deref() {
+            Some(TraceWebSocket::start(trace_listen).await?)
+        } else {
+            None
+        };
+        let trace_exporter_endpoint = trace_transport
+            .as_ref()
+            .map(TraceWebSocket::exporter_endpoint)
+            .or(cli.otel_trace_exporter.as_deref());
+        let otel = trace_exporter_endpoint
+            .map(build_trace_provider)
+            .transpose()?;
+        let otel_layer = otel.as_ref().and_then(OtelProvider::tracing_layer);
+        tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_ansi(false)
+                    .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
+            )
+            .with(otel_layer)
+            .init();
+        if let Some(trace_transport) = trace_transport.as_ref() {
+            let listen_addr = trace_transport.listen_addr();
+            tracing::info!("codex-code-mode-host OTEL trace websocket listening on ws://{listen_addr}");
+        }
+        tracing::info_span!(
+            "code_mode_host.startup",
+            otel.name = "code_mode_host.startup"
+        )
+        .in_scope(|| {});
+
+        let main_transport = codex_code_mode_host::run_main(&cli.listen);
+        let result = match trace_transport.as_mut() {
+            Some(trace_transport) => tokio::select! {
+                result = main_transport => result,
+                result = trace_transport.wait_for_failure() => result,
+            },
+            None => main_transport.await,
+        };
+        if let Some(otel) = otel
+            && let Err(error) = otel.shutdown_with_timeout(OTEL_SHUTDOWN_TIMEOUT).await
+        {
+            tracing::warn!(%error, "failed to finish code-mode host telemetry shutdown");
+        }
+        drop(trace_transport);
+        result
     }
-    drop(trace_transport);
-    result
+    #[cfg(not(feature = "otel"))]
+    {
+        if cli.otel_trace_listen.is_some() || cli.otel_trace_exporter.is_some() {
+            anyhow::bail!("OTEL trace exporting is disabled in this slim build");
+        }
+        tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_ansi(false)
+                    .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
+            )
+            .init();
+        codex_code_mode_host::run_main(&cli.listen).await
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -96,6 +119,7 @@ fn main() -> anyhow::Result<()> {
     run(cli)
 }
 
+#[cfg(feature = "otel")]
 fn build_trace_provider(endpoint: &str) -> anyhow::Result<OtelProvider> {
     BlockingHttpService {
         environment: "code-mode-host",

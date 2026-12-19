@@ -129,6 +129,7 @@ impl GrpcSession {
         // The saved traceparent belongs to the outer execution. Prefer the runtime's
         // per-tool span so the callback is nested under its invocation, with the
         // execution context as a fallback when no current span context is available.
+        #[cfg(feature = "otel")]
         let traceparent = codex_otel::current_span_w3c_trace_context()
             .and_then(|trace| trace.traceparent)
             .or(traceparent);

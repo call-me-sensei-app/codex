@@ -168,25 +168,12 @@ struct AppServerCommand {
 #[derive(Debug, clap::Subcommand)]
 #[allow(clippy::enum_variant_names)]
 enum AppServerSubcommand {
-    /// Generate TypeScript bindings for the app server protocol.
-    GenerateTs(GenerateTsCommand),
-
     /// Generate JSON Schema for the app server protocol.
     GenerateJsonSchema(GenerateJsonSchemaCommand),
 
     /// Generate internal JSON Schema artifacts for Codex tooling.
     #[clap(hide = true)]
     GenerateInternalJsonSchema(GenerateInternalJsonSchemaCommand),
-}
-
-#[derive(Debug, Args)]
-struct GenerateTsCommand {
-    #[arg(short = 'o', long = "out", value_name = "DIR")]
-    out_dir: PathBuf,
-    #[arg(short = 'p', long = "prettier", value_name = "PRETTIER_BIN")]
-    prettier: Option<PathBuf>,
-    #[arg(long = "experimental", default_value_t = false)]
-    experimental: bool,
 }
 
 #[derive(Debug, Args)]
@@ -258,6 +245,45 @@ fn parse_cli() -> Result<AngeloCli, clap::Error> {
 
 fn main() -> anyhow::Result<()> {
     codex_build_info::initialize!();
+    let is_sandbox_launcher = std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--codex-run-as-sandbox-launcher"));
+    if !is_sandbox_launcher {
+        // Fast-path synchronous CLI commands (--version, --help, generate-json-schema,
+        // debug models --bundled) without creating arg0 tempdirs or a Tokio thread pool.
+        let cli = parse_cli().unwrap_or_else(|error| error.exit());
+        match &cli.subcommand {
+            Subcommand::AppServer(AppServerCommand {
+                subcommand: Some(AppServerSubcommand::GenerateJsonSchema(gen_cli)),
+                strict_config,
+                ignore_user_config,
+                ..
+            }) if !strict_config && !cli.strict_config && !ignore_user_config => {
+                codex_app_server_protocol::generate_json_with_experimental(
+                    &gen_cli.out_dir,
+                    gen_cli.experimental,
+                )?;
+                return Ok(());
+            }
+            Subcommand::AppServer(AppServerCommand {
+                subcommand: Some(AppServerSubcommand::GenerateInternalJsonSchema(gen_cli)),
+                strict_config,
+                ignore_user_config,
+                ..
+            }) if !strict_config && !cli.strict_config && !ignore_user_config => {
+                codex_app_server_protocol::generate_internal_json_schema(&gen_cli.out_dir)?;
+                return Ok(());
+            }
+            Subcommand::Debug(DebugCommand {
+                subcommand: DebugSubcommand::Models(cmd),
+            }) if cmd.bundled => {
+                let catalog = bundled_models_response()?;
+                serde_json::to_writer(std::io::stdout(), &catalog)?;
+                println!();
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
     arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -353,17 +379,6 @@ fn main() -> anyhow::Result<()> {
                         if exit == codex_app_server::AppServerExit::Forced {
                             std::process::exit(0);
                         }
-                    }
-                    Some(AppServerSubcommand::GenerateTs(gen_cli)) => {
-                        let options = codex_app_server_protocol::GenerateTsOptions {
-                            experimental_api: gen_cli.experimental,
-                            ..Default::default()
-                        };
-                        codex_app_server_protocol::generate_ts_with_options(
-                            &gen_cli.out_dir,
-                            gen_cli.prettier.as_deref(),
-                            options,
-                        )?;
                     }
                     Some(AppServerSubcommand::GenerateJsonSchema(gen_cli)) => {
                         codex_app_server_protocol::generate_json_with_experimental(
