@@ -228,7 +228,7 @@ async fn run_turn(test: &TestCodex, picture: &[u8]) -> Result<Vec<ModelInputImag
                         id: request.call_id,
                         response: DynamicToolResponse {
                             content_items: vec![DynamicToolCallOutputContentItem::InputImage {
-                                image_url: data_url(picture),
+                                image_url: data_url(picture).into(),
                             }],
                             success: true,
                         },

@@ -344,7 +344,9 @@ impl GeminiStreamState {
             }
         }
         events.push(ResponseEvent::Completed {
+            interrupted: false,
             response_id,
+            engine_timing: None,
             token_usage: self.usage,
             usage_metadata: None,
             reasoning_removals: None,

@@ -1,20 +1,26 @@
 # Angelo's Codex fork
 
-The branch `angelo/rust-v0.177.3-2.5.0` carries the Angelo changes from
-`4e260c4eff40d2988fe481a414c33b2faf0329a9` onto
-[openai/codex](https://github.com/openai/codex) tag `rust-v0.177.3`.
-The previous release branch was `angelo/rust-v0.171.0-2.4.0`. The base
-commit used to extract its patches was `ccf9be8cc458bd6b8336fe84d68d8893f2691a5e`.
+The branch `angelo/rust-v0.180.0-4.0.0` carries the Angelo patches and Wave 1–4C
+performance/slim optimizations from `274797d5b3477f087e9d002d4e70c0d02738ff3d`
+(`angelo/rust-v0.177.3-3.0.0-perf`) onto
+[openai/codex](https://github.com/openai/codex) tag `rust-v0.180.0`.
+The previous release branch was `angelo/rust-v0.177.3-3.0.0-perf`.
 
-Codex now lists GPT-6.3 Astra in the bundled catalog. The native model entry
-sets its tool mode and context limits. Personal connections still discover
-models from the account. This port retains the upstream session ID when a
-fork uses a custom cache key, routes local compaction through the shared
-retry handler, and keeps prediction validation and request telemetry for
-both Responses and Gemini. Both macOS binaries use Rust 1.99.1. The root
-certificate package stays at `webpki-roots` 1.0.12.
+In addition to carrying all Angelo fork patches and Wave 1–4C optimizations onto
+`rust-v0.180.0` (including the slim `codex-angelo` binary and `--no-default-features`
+`codex-code-mode-host`), this branch maps `ReasoningEffort::XHigh` and above to
+`"xhigh"` in `codex-api`'s Gemini wire for `gemini-4-neon` and `gemini-4-hydrogen`
+(clamping to `"high"` on models such as `gemini-4-carbon` that max out at `"high"`),
+and adapts the single-pass rollout decoder to upstream 0.180.0's image envelopes.
+The toolchain stays at Rust 1.99.1, V8 stays at 152.2.0, `rustls-webpki` stays at
+0.103.16, and `webpki-roots` stays at `1.0.12`.
 
 ### Earlier changes
+
+Carried to 0.177.3 (`angelo/rust-v0.177.3-2.5.0` and `angelo/rust-v0.177.3-3.0.0-perf`):
+all Angelo patches from `4e260c4eff40d2988fe481a414c33b2faf0329a9`, GPT-6.3 Astra in the
+bundled catalog, Wave 1–2 Rust hot-path optimizations, and Wave 4C slim `codex-angelo` /
+`codex-code-mode-host` builds.
 
 Carried to 0.171: every 0.170 patch. Upstream covers none of them yet (the
 checks under "Retiring the fork" all still fail on 0.171). 0.171 changes three

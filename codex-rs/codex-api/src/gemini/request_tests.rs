@@ -132,7 +132,7 @@ fn maps_a_tool_calling_history_with_signatures() {
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: png.to_string(),
+                        image_url: png.into(),
                     },
                     detail: None,
                 },
@@ -157,7 +157,7 @@ fn maps_a_tool_calling_history_with_signatures() {
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: png.to_string(),
+                        image_url: png.into(),
                     },
                     detail: None,
                 },
@@ -266,7 +266,7 @@ fn maps_effort_thought_summaries_and_output_schema() {
 
 #[test]
 fn thinking_levels_cover_every_codex_effort() {
-    let cases = [
+    let carbon_cases = [
         (ReasoningEffort::None, Some("low")),
         (ReasoningEffort::Minimal, Some("low")),
         (ReasoningEffort::Low, Some("low")),
@@ -275,11 +275,43 @@ fn thinking_levels_cover_every_codex_effort() {
         (ReasoningEffort::XHigh, Some("high")),
         (ReasoningEffort::Max, Some("high")),
         (ReasoningEffort::Custom("high".to_string()), Some("high")),
+        (ReasoningEffort::Custom("xhigh".to_string()), Some("high")),
         (ReasoningEffort::Custom("turbo".to_string()), None),
     ];
-    for (effort, level) in cases {
-        assert_eq!(thinking_level(&effort), level, "{effort:?}");
+    for (effort, level) in carbon_cases {
+        assert_eq!(
+            thinking_level("gemini-4-carbon", &effort),
+            level,
+            "carbon {effort:?}"
+        );
     }
+
+    let neon_cases = [
+        (ReasoningEffort::Low, Some("low")),
+        (ReasoningEffort::Medium, Some("medium")),
+        (ReasoningEffort::High, Some("high")),
+        (ReasoningEffort::XHigh, Some("xhigh")),
+        (ReasoningEffort::Max, Some("xhigh")),
+        (ReasoningEffort::Custom("xhigh".to_string()), Some("xhigh")),
+    ];
+    for model in ["gemini-4-neon", "models/gemini-4-hydrogen"] {
+        for (effort, level) in &neon_cases {
+            assert_eq!(thinking_level(model, effort), *level, "{model} {effort:?}");
+        }
+    }
+
+    let mut neon_request = request(vec![text("user", "hi")], json!([]));
+    neon_request.model = "gemini-4-neon".to_string();
+    neon_request.reasoning = Some(Reasoning {
+        effort: Some(ReasoningEffort::XHigh),
+        summary: None,
+        context: None,
+    });
+    let body = build_request(&neon_request).expect("request builds").body;
+    assert_eq!(
+        body["generationConfig"],
+        json!({"thinkingConfig": {"thinkingLevel": "xhigh"}})
+    );
 }
 
 #[test]
@@ -386,7 +418,7 @@ fn stream_path_names_the_model_once() {
 fn images_that_are_not_inline_fail_clearly() {
     for image in [
         ImageReference::Inline {
-            image_url: "https://example.com/cat.png".to_string(),
+            image_url: "https://example.com/cat.png".into(),
         },
         ImageReference::File {
             file_id: "file-123".to_string(),

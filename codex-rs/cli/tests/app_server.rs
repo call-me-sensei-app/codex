@@ -594,6 +594,7 @@ async fn ignore_user_config_skips_config_toml_but_keeps_auth_and_overrides() -> 
         let config_id = app_server
             .send_config_read_request(ConfigReadParams {
                 include_layers: false,
+                exclude_origins: None,
                 cwd: None,
             })
             .await?;

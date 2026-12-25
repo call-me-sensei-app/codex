@@ -102,18 +102,24 @@ struct RolloutLineEnvelope<'a> {
     payload: Option<&'a serde_json::value::RawValue>,
     #[serde(borrow)]
     metadata: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    images: Option<&'a serde_json::value::RawValue>,
 }
 
 /// Fast single-pass decoder for persisted rollout lines that avoids allocating an intermediate
 /// `serde_json::Value` tree (and `IndexMap` / base64 image copies) for ordinary records while
 /// falling back to [`decode_rollout_line`] whenever an edge case (such as `arbitrary_precision`
-/// floats inside internally tagged enums or `id_allocation` / legacy audio metadata) arises.
+/// floats inside internally tagged enums, image envelopes, or `id_allocation` / legacy audio
+/// metadata) arises.
 fn try_parse_rollout_line_fast(bytes: &[u8]) -> Option<RolloutLine> {
     let env: RolloutLineEnvelope<'_> = serde_json::from_slice(bytes).ok()?;
+    if env.images.is_some() {
+        return None;
+    }
     let item_type = env.item_type.as_deref()?;
     let payload = env.payload?.get();
 
-    let item = match item_type {
+    let mut item = match item_type {
         "response_item" => {
             if payload.contains("\"id_allocation\"") {
                 return None;
@@ -147,6 +153,8 @@ fn try_parse_rollout_line_fast(bytes: &[u8]) -> Option<RolloutLine> {
         }
         _ => return None,
     };
+
+    images::envelope::discard_untrusted_references(std::slice::from_mut(&mut item));
 
     Some(RolloutLine {
         timestamp: env.timestamp,

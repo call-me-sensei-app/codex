@@ -61,7 +61,7 @@ async fn model_input_images_notification_reaches_a_v2_client() -> Result<()> {
                     },
                     V2UserInput::Image {
                         image: V2ImageReference::Inline {
-                            url: format!("data:image/png;base64,{TINY_PNG_BASE64}"),
+                            url: format!("data:image/png;base64,{TINY_PNG_BASE64}").into(),
                         },
                         detail: None,
                     },

@@ -680,6 +680,7 @@ async fn paginated_thread_fork_previews_only_retained_prompts(
             selected_capability_roots: None,
             mock_experimental_field: None,
             experimental_raw_events: false,
+            cache_affinity_key: None,
         })
         .await?;
     let completed = timeout(
@@ -719,6 +720,7 @@ async fn paginated_thread_fork_previews_only_retained_prompts(
             collaboration_mode: None,
             multi_agent_mode: None,
             cyber_access_program: None,
+            prompt_cache_ttl: None,
         }),
     )
     .await??;
@@ -748,6 +750,7 @@ async fn paginated_thread_fork_previews_only_retained_prompts(
         thread_source: None,
         exclude_turns: true,
         defer_goal_continuation: false,
+        cache_affinity_key: None,
     };
     let fork: ThreadForkResponse = mcp
         .request(|request_id| ClientRequest::ThreadFork {

@@ -336,7 +336,7 @@ fn main() -> anyhow::Result<()> {
                     );
                     codex_app_server::print_startup_config(
                         arg0_paths,
-                        root_config_overrides,
+                        Ok(root_config_overrides),
                         app_server_loader_overrides,
                         strict_config,
                         startup_config,

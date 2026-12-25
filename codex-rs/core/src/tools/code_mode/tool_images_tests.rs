@@ -16,7 +16,7 @@ fn cell(id: &str) -> CellId {
 fn image(url: &str, detail: Option<ImageDetail>) -> FunctionCallOutputContentItem {
     FunctionCallOutputContentItem::InputImage {
         image: ImageReference::Inline {
-            image_url: url.to_string(),
+            image_url: url.into(),
         },
         detail,
     }

@@ -469,7 +469,7 @@ async fn replay_on(
                         .iter()
                         .map(|content| match (content.image, &content.text) {
                             (Some(image), _) => DynamicToolCallOutputContentItem::InputImage {
-                                image_url: images[image].clone(),
+                                image_url: images[image].clone().into(),
                             },
                             (None, text) => DynamicToolCallOutputContentItem::InputText {
                                 text: text.clone().unwrap_or_default(),

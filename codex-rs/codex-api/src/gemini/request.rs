@@ -109,7 +109,11 @@ fn generation_config(request: &ResponsesApiRequest) -> Map<String, Value> {
     let mut config = Map::new();
     if let Some(reasoning) = &request.reasoning {
         let mut thinking = Map::new();
-        if let Some(level) = reasoning.effort.as_ref().and_then(thinking_level) {
+        if let Some(level) = reasoning
+            .effort
+            .as_ref()
+            .and_then(|effort| thinking_level(&request.model, effort))
+        {
             thinking.insert("thinkingLevel".to_string(), json!(level));
         }
         if reasoning
@@ -130,24 +134,37 @@ fn generation_config(request: &ResponsesApiRequest) -> Map<String, Value> {
     config
 }
 
-/// Gemini thinking levels are `low`, `medium` and `high`, and thinking cannot be turned off:
-/// lower Codex efforts map to `low`, higher ones to `high`.
-fn thinking_level(effort: &ReasoningEffort) -> Option<&'static str> {
+/// Gemini thinking levels are `low`, `medium`, `high`, and (on Gemini 4 Neon / Hydrogen)
+/// `xhigh`, and thinking cannot be turned off: lower Codex efforts map to `low`, `high` maps
+/// to `high`, and `xhigh` and above map to `xhigh` on models that support it (otherwise `high`).
+fn thinking_level(model: &str, effort: &ReasoningEffort) -> Option<&'static str> {
+    let max_level = if model_supports_xhigh(model) {
+        "xhigh"
+    } else {
+        "high"
+    };
     match effort {
         ReasoningEffort::None | ReasoningEffort::Minimal | ReasoningEffort::Low => Some("low"),
         ReasoningEffort::Medium => Some("medium"),
-        ReasoningEffort::High
-        | ReasoningEffort::XHigh
+        ReasoningEffort::High => Some("high"),
+        ReasoningEffort::XHigh
         | ReasoningEffort::Max
         | ReasoningEffort::Ultra
-        | ReasoningEffort::Persistent => Some("high"),
+        | ReasoningEffort::Persistent => Some(max_level),
         ReasoningEffort::Custom(value) => match value.as_str() {
             "low" => Some("low"),
             "medium" => Some("medium"),
             "high" => Some("high"),
+            "xhigh" => Some(max_level),
             _ => None,
         },
     }
+}
+
+fn model_supports_xhigh(model: &str) -> bool {
+    let model = model.strip_prefix("models/").unwrap_or(model);
+    let model = model.to_ascii_lowercase();
+    model.starts_with("gemini-4-neon") || model.starts_with("gemini-4-hydrogen")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

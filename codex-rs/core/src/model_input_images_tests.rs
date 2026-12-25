@@ -23,7 +23,7 @@ fn tool_output_with_images(id: Option<&str>, call_id: &str, images: &[&[u8]]) ->
             .iter()
             .map(|bytes| FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: data_url(bytes),
+                    image_url: data_url(bytes).into(),
                 },
                 detail: None,
             }),
@@ -48,7 +48,7 @@ fn user_message_with_image(id: Option<&str>, bytes: &[u8]) -> ResponseItem {
             },
             ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: data_url(bytes),
+                    image_url: data_url(bytes).into(),
                 },
                 detail: None,
             },
@@ -149,7 +149,7 @@ fn a_function_call_output_without_an_item_id_is_keyed_by_its_call_id() {
         output: FunctionCallOutputPayload::from_content_items(vec![
             FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: data_url(b"function picture"),
+                    image_url: data_url(b"function picture").into(),
                 },
                 detail: None,
             },
@@ -486,7 +486,9 @@ fn only_model_output_or_completion_shows_the_input_was_consumed() {
             delta: "{".to_string(),
         },
         ResponseEvent::Completed {
+            interrupted: false,
             response_id: "resp".to_string(),
+            engine_timing: None,
             token_usage: None,
             usage_metadata: None,
             reasoning_removals: None,

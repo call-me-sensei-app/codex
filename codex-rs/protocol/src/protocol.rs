@@ -1577,14 +1577,6 @@ pub enum EventMsg {
     /// Backend recommends additional account verification for this turn.
     ModelVerification(ModelVerificationEvent),
 
-    /// Inline images that reached the model for the first time in this session: they were in
-    /// the input of a sampling request the provider consumed.
-    ModelInputImages(ModelInputImagesEvent),
-
-    /// Angelo fork: the turn sends its next model request (numbered from 0, as dynamic tool
-    /// calls' `model_step` names them).
-    ModelRequestStarted(ModelRequestStartedEvent),
-
     /// Backend moderation metadata intended for first-party turn presentation.
     TurnModerationMetadata(TurnModerationMetadataEvent),
 
@@ -1795,6 +1787,14 @@ pub enum EventMsg {
 
     /// Path-based v2 sub-agent activity.
     SubAgentActivity(SubAgentActivityEvent),
+
+    /// Inline images that reached the model for the first time in this session: they were in
+    /// the input of a sampling request the provider consumed.
+    ModelInputImages(ModelInputImagesEvent),
+
+    /// Angelo fork: the turn sends its next model request (numbered from 0, as dynamic tool
+    /// calls' `model_step` names them).
+    ModelRequestStarted(ModelRequestStartedEvent),
 }
 
 impl EventMsg {

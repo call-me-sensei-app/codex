@@ -14,7 +14,9 @@ fn a_data_url_is_identified_by_its_bytes() {
         Some(sha256(&bytes))
     );
     assert_eq!(
-        image_reference_sha256(&ImageReference::Inline { image_url: url }),
+        image_reference_sha256(&ImageReference::Inline {
+            image_url: url.into(),
+        }),
         sha256(&bytes)
     );
 }
@@ -29,7 +31,7 @@ fn other_references_are_identified_as_written() {
         assert_eq!(data_url_sha256(&url), None, "{url}");
         assert_eq!(
             image_reference_sha256(&ImageReference::Inline {
-                image_url: url.clone()
+                image_url: url.clone().into(),
             }),
             sha256(url.as_bytes()),
             "{url}"
